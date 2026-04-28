@@ -1,0 +1,239 @@
+---
+title: "Porting the ePub reader to a new ESP32 board"
+description: "Step-by-step guide to adding support for a new e-paper ESP32 board by implementing the Board class and wiring up a platformio.ini environment."
+---
+
+The project is designed to run on any ESP32 board that has an e-paper display, three navigation buttons, and either an SD card or SPIFFS for storage. Support for new boards is added by implementing the `Board` abstract class and declaring a new environment in `platformio.ini`. If your display is already supported by the [vroland/epdiy](https://github.com/vroland/epdiy) library, you may only need preprocessor flags — no new C++ code required.
+
+## The Board class interface
+
+Every supported board is represented by a subclass of `Board`. The abstract class is defined in `src/boards/Board.h`:
+
+```cpp
+class Board
+{
+public:
+  // override this to do any startup tasks required for your board
+  // e.g. turning on the epd, enabling power to peripherals, etc...
+  virtual void power_up() = 0;
+  // override this to do any shutdown tasks required for your board
+  // e.g. turning off the epd, disabling power to peripherals, etc...
+  virtual void prepare_to_sleep() = 0;
+  // get the renderer for your board
+  virtual Renderer *get_renderer() = 0;
+  // get the button controls object
+  virtual ButtonControls *get_button_controls(xQueueHandle ui_queue) = 0;
+
+  // non-pure virtuals with default implementations
+  virtual void start_filesystem();
+  virtual void stop_filesystem();
+  virtual Battery *get_battery();
+  virtual TouchControls *get_touch_controls(Renderer *renderer, xQueueHandle ui_queue);
+
+  // factory method — selects the correct subclass via BOARD_TYPE_* preprocessor define
+  static Board *factory();
+};
+```
+
+The four pure virtual methods — `power_up`, `prepare_to_sleep`, `get_renderer`, and `get_button_controls` — must be implemented for every board. The remaining methods have default implementations that work for most hardware.
+
+## Porting steps
+
+<Steps>
+  <Step title="Decide whether you need a new board class">
+    If your display is an EPDiy-supported panel, you may not need to write any C++ at all. The `Epdiy` board class in `src/boards/Epdiy.h` handles EPDiy-based displays entirely through preprocessor flags.
+
+    Set `BOARD_TYPE_EPDIY` in your `platformio.ini` environment and supply the correct `CONFIG_EPD_DISPLAY_TYPE_*` and `CONFIG_EPD_BOARD_REVISION_*` values. The factory method in `src/boards/Board.cpp` will instantiate the right class automatically:
+
+    ```cpp
+    Board *Board::factory()
+    {
+    #ifdef BOARD_TYPE_LILIGO_T5_47
+      return new Lilygo_t5_47();
+    #endif
+    #ifdef BOARD_TYPE_EPDIY
+      return new Epdiy();
+    #endif
+    #ifdef BOARD_TYPE_M5_PAPER
+      return new M5Paper();
+    #endif
+    }
+    ```
+
+    <Note>
+      If your EPDiy panel and revision are already listed in the epdiy library, you only need to add a new `platformio.ini` environment with `-DBOARD_TYPE_EPDIY` and the appropriate display flags. Skip ahead to step 6.
+    </Note>
+  </Step>
+
+  <Step title="Create a board class in src/boards/">
+    Create a header and implementation file for your board. The header declares the four required overrides:
+
+    ```cpp
+    // src/boards/MyBoard.h
+    #pragma once
+    #include "Board.h"
+
+    class MyBoard : public Board
+    {
+    public:
+      virtual void power_up();
+      virtual void prepare_to_sleep();
+      virtual Renderer *get_renderer();
+      virtual ButtonControls *get_button_controls(xQueueHandle ui_queue);
+    };
+    ```
+
+    <Tip>
+      Look at `src/boards/M5Paper.h` and `M5Paper.cpp` as a reference implementation. It shows how to handle power pin management with RTC GPIO (needed for deep sleep), how to construct the renderer with the four font pointers, and how to wire up `GPIOButtonControls`.
+    </Tip>
+  </Step>
+
+  <Step title="Implement power_up and prepare_to_sleep">
+    These lifecycle hooks bracket the active use of the display. Use `power_up` to enable power to the e-paper panel and peripherals, and `prepare_to_sleep` to shut them down cleanly before deep sleep.
+
+    The M5Paper implementation uses RTC GPIO to hold the power rail high during deep sleep:
+
+    ```cpp
+    void M5Paper::power_up()
+    {
+      // nothing to do for this board — power is handled by the driver
+    }
+
+    void M5Paper::prepare_to_sleep()
+    {
+      // keep the power on as we are going into deep sleep not shutting down completely
+      rtc_gpio_init(M5EPD_MAIN_PWR_PIN);
+      rtc_gpio_set_direction(M5EPD_MAIN_PWR_PIN, RTC_GPIO_MODE_OUTPUT_ONLY);
+      rtc_gpio_set_level(M5EPD_MAIN_PWR_PIN, 1);
+      rtc_gpio_hold_en(M5EPD_MAIN_PWR_PIN);
+    }
+    ```
+
+    For EPDiy-based boards, `prepare_to_sleep` typically just calls `epd_poweroff()`.
+  </Step>
+
+  <Step title="Implement or reuse a Renderer subclass">
+    `get_renderer` must return a `Renderer*` that knows how to draw to your specific display. Two concrete renderer subclasses already exist:
+
+    - **`EpdiyRenderer`** (`lib/Epub/Renderer/EpdiyRenderer.h`) — for any EPDiy-compatible parallel e-paper display. It initialises the EPDiy driver and manages a frame buffer.
+    - **`M5PaperRenderer`** (`lib/Epub/Renderer/M5PaperRenderer.h`) — for the M5Paper, wrapping the M5EPD_Driver.
+
+    Both inherit from `EpdiyFrameBufferRenderer` and accept the same four font pointers and a busy-icon bitmap:
+
+    ```cpp
+    Renderer *M5Paper::get_renderer()
+    {
+      return new M5PaperRenderer(
+          &regular_font,
+          &bold_font,
+          &italic_font,
+          &bold_italic_font,
+          hourglass_data,
+          hourglass_width,
+          hourglass_height);
+    }
+    ```
+
+    If your display requires a completely different driver you can subclass `Renderer` directly. The key pure virtual methods to implement are `draw_pixel`, `get_text_width`, `draw_text`, `draw_rect`, `draw_triangle`, `draw_circle`, `fill_*` variants, `show_img`, `clear_screen`, `get_page_width`, `get_page_height`, `get_space_width`, and `get_line_height`.
+  </Step>
+
+  <Step title="Implement or reuse ButtonControls">
+    `get_button_controls` must return a `ButtonControls*` that handles the three navigation inputs: UP, DOWN, and SELECT. `GPIOButtonControls` works for any board where the three buttons are connected directly to GPIO pins:
+
+    ```cpp
+    ButtonControls *M5Paper::get_button_controls(xQueueHandle ui_queue)
+    {
+      return new GPIOButtonControls(
+          BUTTON_UP_GPIO_NUM,
+          BUTTON_DOWN_GPIO_NUM,
+          BUTTON_SELECT_GPIO_NUM,
+          BUTONS_ACTIVE_LEVEL,
+          [ui_queue](UIAction action)
+          {
+            xQueueSend(ui_queue, &action, 0);
+          });
+    }
+    ```
+
+    `BUTONS_ACTIVE_LEVEL` is `0` if the buttons pull the line low when pressed, or `1` if they pull it high. The constructor accepts a callback that posts a `UIAction` onto the FreeRTOS UI event queue.
+
+    The `ButtonControls` interface also requires `did_wake_from_deep_sleep`, `get_deep_sleep_action`, and `setup_deep_sleep` to be implemented — `GPIOButtonControls` provides these automatically based on the GPIO configuration and active level.
+  </Step>
+
+  <Step title="Register the board in Board::factory()">
+    Open `src/boards/Board.cpp` and add an include and a `#ifdef` branch for your new board type:
+
+    ```cpp
+    #include "MyBoard.h"
+
+    Board *Board::factory()
+    {
+    #ifdef BOARD_TYPE_LILIGO_T5_47
+      return new Lilygo_t5_47();
+    #endif
+    #ifdef BOARD_TYPE_EPDIY
+      return new Epdiy();
+    #endif
+    #ifdef BOARD_TYPE_M5_PAPER
+      return new M5Paper();
+    #endif
+    #ifdef BOARD_TYPE_MY_BOARD
+      return new MyBoard();
+    #endif
+    }
+    ```
+
+    The `BOARD_TYPE_MY_BOARD` define will be set by the build flag you add in the next step.
+  </Step>
+
+  <Step title="Add a new environment in platformio.ini">
+    Add a new `[env:my_board]` section that extends `esp32_common` and supplies all the required build flags for your hardware:
+
+    ```ini
+    [env:my_board]
+    extends = esp32_common
+    build_flags =
+      ${common.build_flags}
+      ; Identify this board type
+      -DBOARD_TYPE_MY_BOARD
+      ; EPDiy display type and board revision (from the epdiy library)
+      -DCONFIG_EPD_DISPLAY_TYPE_ED047TC2
+      -DCONFIG_EPD_BOARD_REVISION_LILYGO_T5_47
+      ; SPI pins for the SD card
+      -DSD_CARD_PIN_NUM_MISO=GPIO_NUM_14
+      -DSD_CARD_PIN_NUM_MOSI=GPIO_NUM_13
+      -DSD_CARD_PIN_NUM_CLK=GPIO_NUM_15
+      -DSD_CARD_PIN_NUM_CS=GPIO_NUM_12
+      ; ADC channel connected to the battery voltage divider (optional)
+      -DBATTERY_ADC_CHANNEL=ADC1_CHANNEL_0
+      ; Button active level: 0 = active low, 1 = active high
+      -DBUTONS_ACTIVE_LEVEL=0
+    ```
+
+    The key build flags are documented in the table below.
+
+    | Flag | Description |
+    |---|---|
+    | `BOARD_TYPE_*` | Selects the board class in `Board::factory()`. Must match the `#ifdef` you added. |
+    | `CONFIG_EPD_DISPLAY_TYPE_*` | EPDiy display panel identifier (e.g. `ED047TC2`). |
+    | `CONFIG_EPD_BOARD_REVISION_*` | EPDiy hardware revision (e.g. `LILYGO_T5_47`). |
+    | `SD_CARD_PIN_NUM_MISO` | GPIO pin number for SD card MISO. |
+    | `SD_CARD_PIN_NUM_MOSI` | GPIO pin number for SD card MOSI. |
+    | `SD_CARD_PIN_NUM_CLK` | GPIO pin number for SD card clock. |
+    | `SD_CARD_PIN_NUM_CS` | GPIO pin number for SD card chip select. |
+    | `BATTERY_ADC_CHANNEL` | ADC1 channel connected to the battery voltage divider. Omit to disable battery indicator. |
+    | `BUTONS_ACTIVE_LEVEL` | `0` for active-low buttons, `1` for active-high. |
+    | `USE_SPIFFS` | Define to use SPIFFS instead of an SD card for storage. |
+  </Step>
+
+  <Step title="Open a pull request">
+    Once your board builds and runs correctly, open a pull request on GitHub. Include:
+
+    - The new board class files in `src/boards/`
+    - Your updated `src/boards/Board.cpp` with the factory registration
+    - The new environment section in `platformio.ini`
+    - A brief note in the PR description about the hardware you tested on
+
+    The project maintainer is happy to answer questions about new board support — reach out via the [Hackaday project page](https://hackaday.io/project/181938-diy-epub-reader) or the [public chat room](https://hackaday.io/messages/room/299747).
+  </Step>
+</Steps>

@@ -1,133 +1,72 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
-icon: 'star'
+title: "DIY ESP32 ePub Reader: Open-source e-reader firmware"
+description: "Build a fully functional e-reader on ESP32 hardware. Reads ePub files from SD card or SPIFFS on LilyGo T5-47, EPDiy, and M5Paper e-ink displays."
 ---
 
-## Setting up
+The DIY ESP32 ePub Reader is open-source firmware that turns an ESP32-based e-paper display board into a working e-reader. It parses ePub files directly on the microcontroller, handles text layout and justification, renders images, and manages battery-efficient deep sleep — all without an operating system or cloud dependency.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Clone the repo, select your board environment, and flash your device in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Hardware Requirements" icon="microchip" href="/hardware-requirements">
+    Supported boards, required peripherals, and wiring guidance for SD card and buttons.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Configuration" icon="sliders" href="/configuration/platformio-environments">
+    PlatformIO environments, storage options, touch and button pin mappings.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="How It Works" icon="gears" href="/architecture/overview">
+    Deep dive into ePub parsing, HTML rendering, page layout, and deep sleep.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What you can build
 
-Everything you need to create world-class documentation.
+The firmware supports three tested hardware configurations out of the box, each with its own PlatformIO environment:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={3}>
+  <Card title="LilyGo T5-47" icon="display" href="/configuration/platformio-environments">
+    4.7" EPDiy parallel e-paper with touch support via L58 controller.
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="EPDiy boards" icon="display" href="/configuration/platformio-environments">
+    Generic EPDiy-compatible parallel e-paper displays using the V6 revision driver.
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="M5Paper" icon="display" href="/configuration/platformio-environments">
+    M5Stack Paper with integrated 960×540 e-paper and built-in SD card slot.
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+</CardGroup>
 
-## Make your content agent ready
+## Get started
 
-Make your docs work for humans and AI agents alike.
+<Steps>
+  <Step title="Clone the repository">
+    Clone recursively to pull in all git submodules used by the firmware.
 
-<Columns cols={2}>
-  <Card
-    title="Prompt component"
-    icon="robot"
-    href="/agent-ready/prompt"
-  >
-    Embed shareable AI prompts readers can copy or open in Cursor.
-  </Card>
-  <Card
-    title="Visibility"
-    icon="eye"
-    href="/agent-ready/visibility"
-  >
-    Show different content to humans and agents reading your docs.
-  </Card>
-  <Card
-    title="Contextual menu"
-    icon="bolt"
-    href="/agent-ready/contextual"
-  >
-    Give readers one-click access to Claude, ChatGPT, Cursor, and more.
-  </Card>
-  <Card
-    title="AI coding tools"
-    icon="wand-magic-sparkles"
-    href="/ai-tools/claude-code"
-  >
-    Set up Claude Code, Cursor, or Windsurf with Mintlify's skill.
-  </Card>
-</Columns>
+    ```bash
+    git clone --recursive https://github.com/atomic14/diy-esp32-epub-reader.git
+    ```
+  </Step>
+  <Step title="Open in VSCode with PlatformIO">
+    Install the PlatformIO IDE extension for VSCode. Open the cloned folder as a PlatformIO project.
+  </Step>
+  <Step title="Select your board environment">
+    In the PlatformIO sidebar, choose the environment that matches your hardware: `lilygo_t5_47`, `epdiy`, or `m5_paper`.
+  </Step>
+  <Step title="Copy ePub files and flash">
+    Copy `.epub` files to the root of your SD card (or upload via SPIFFS), then click **Upload** in PlatformIO to flash the firmware.
+  </Step>
+</Steps>
 
-## Need inspiration?
+<Note>
+  ePub files must be standard ePub 2/3 format. Download DRM-free books from [Project Gutenberg](https://www.gutenberg.org/) to get started.
+</Note>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Key features
+
+- **ePub parsing on-device** — Unzips and parses `.epub` archives directly on the ESP32 using PSRAM for memory-intensive operations
+- **Text justification** — Dynamic programming word-wrap algorithm produces clean, justified paragraphs
+- **Image support** — Renders JPEG and PNG images embedded in ePub chapters
+- **Table of contents** — Browse chapter list and jump directly to any section
+- **Deep sleep** — Automatically enters deep sleep after inactivity, preserving display state across wake cycles
+- **Touch and button controls** — Supports GPIO buttons (active high or low) and optional capacitive touch panels
+- **Portable by design** — Battery voltage monitoring with on-screen level indicator

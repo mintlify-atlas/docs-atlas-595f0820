@@ -1,0 +1,74 @@
+{
+  "projectType": "general",
+  "projectName": "DIY ESP32 ePub Reader",
+  "projectDescription": "An open-source ESP32-based e-reader that parses and renders ePub files on e-paper displays, supporting boards like LilyGo T5-47 and M5Paper.",
+  "theme": "palm",
+  "primaryColor": "#fc0434",
+  "lightColor": "#fc7494",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "hardware-requirements"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/platformio-environments",
+              "configuration/storage-options",
+              "configuration/touch-and-controls"
+            ]
+          },
+          {
+            "group": "How It Works",
+            "pages": [
+              "architecture/overview",
+              "architecture/epub-parsing",
+              "architecture/html-rendering",
+              "architecture/page-layout",
+              "architecture/deep-sleep"
+            ]
+          },
+          {
+            "group": "Customization",
+            "pages": [
+              "customization/porting-new-boards",
+              "customization/fonts",
+              "customization/contributing"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Parses and renders ePub files from SD card or SPIFFS on ESP32 microcontrollers",
+    "Supports multiple e-paper display boards: LilyGo T5-47, EPDiy, and M5Paper",
+    "Dynamic word-wrap and text justification using dynamic programming algorithms",
+    "Deep sleep support with state persistence for battery-efficient reading",
+    "Table of contents navigation and multi-section ePub browsing",
+    "Touch and GPIO button controls with configurable active-high/low levels",
+    "JPEG and PNG image rendering within ePub content",
+    "Customizable font generation pipeline (Source Sans Pro, bold/italic variants)"
+  ],
+  "publicApiSurface": [
+    "Board::factory() — creates board instance based on build flags",
+    "Board::get_renderer() — returns Renderer for the target display",
+    "Board::get_button_controls() — returns ButtonControls for navigation input",
+    "Board::get_touch_controls() — returns TouchControls for touch input",
+    "Epub::load() — parses ePub zip archive and metadata",
+    "Epub::get_title() / get_spine_item() / get_toc_item() — ePub content access",
+    "EpubReader::load() / next() / prev() / render() — reading state machine",
+    "EpubList::load() — scans filesystem for ePub files",
+    "Renderer::draw_text() / draw_image() / flush_display() — display abstraction",
+    "RubbishHtmlParser — parses XHTML chapters into renderable blocks"
+  ]
+}

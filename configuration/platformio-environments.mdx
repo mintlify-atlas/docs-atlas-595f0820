@@ -1,0 +1,217 @@
+---
+title: "PlatformIO build environments and board settings"
+description: "Configure PlatformIO build environments and build flags for supported ESP32 e-paper boards including LilyGo T5-4.7, EPDiy, and M5Paper."
+---
+
+PlatformIO drives every aspect of how this project compiles and links for a given board. Each environment in `platformio.ini` targets a specific piece of hardware and supplies the preprocessor defines that select the correct display driver, SD card pins, power management ADC channel, and input method. Understanding these flags lets you adapt the project to new hardware or fine-tune an existing configuration.
+
+<Note>
+The `[common]` and `[esp32_common]` sections define settings that apply to **all** ESP32 environments. Individual environments extend `esp32_common` and only need to override or add the flags that differ for their board.
+</Note>
+
+## Common settings
+
+All ESP32 environments inherit these build flags from the `[common]` section:
+
+```ini platformio.ini
+[common]
+platform = espressif32 @ 3.3.2
+framework = espidf
+board = esp32dev
+monitor_speed = 115200
+monitor_filters = esp32_exception_decoder
+lib_deps =
+  https://github.com/leethomason/tinyxml2.git
+build_flags =
+  -Ofast
+  -D__MCUXPRESSO
+  -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES
+  -DBOARD_HAS_PSRAM
+  -D LOG_ENABLED
+```
+
+| Flag | Purpose |
+|---|---|
+| `-Ofast` | Maximum compiler optimisation for rendering performance |
+| `-D__MCUXPRESSO` | Prevents the PNG library from pulling in `Arduino.h` |
+| `-DMINIZ_NO_ZLIB_COMPATIBLE_NAMES` | Avoids symbol conflicts between miniz and the zlib used by the PNG library |
+| `-DBOARD_HAS_PSRAM` | Enables PSRAM usage for memory-intensive display work |
+| `-D LOG_ENABLED` | Enables serial logging via ESP-IDF `ESP_LOGI` / `ESP_LOGE`. Comment this out in production builds to reduce binary size |
+
+The `[esp32_common]` section additionally sets `board_build.partitions = partitions.csv`, which provides a custom partition table with a 2.8 MB SPIFFS partition alongside the application.
+
+## Per-environment configuration
+
+<Tabs>
+  <Tab title="lilygo_t5_47">
+    The default environment. Targets the LilyGo T5-4.7 parallel e-paper board, which uses an ED047TC2 display and includes an L58 capacitive touch controller.
+
+    ```ini platformio.ini
+    [env:lilygo_t5_47]
+    extends = esp32_common
+    build_flags =
+      ${common.build_flags}
+      -DBOARD_TYPE_LILIGO_T5_47
+      -DCONFIG_EPD_DISPLAY_TYPE_ED047TC2
+      -DCONFIG_EPD_BOARD_REVISION_LILYGO_T5_47
+      -DSD_CARD_PIN_NUM_MISO=GPIO_NUM_14
+      -DSD_CARD_PIN_NUM_MOSI=GPIO_NUM_13
+      -DSD_CARD_PIN_NUM_CLK=GPIO_NUM_15
+      -DSD_CARD_PIN_NUM_CS=GPIO_NUM_12
+      -DBATTERY_ADC_CHANNEL=ADC1_CHANNEL_0
+      -D USE_SPIFFS
+      -D USE_L58_TOUCH
+      -D CONFIG_TOUCH_SDA=15
+      -D CONFIG_TOUCH_SDL=14
+      -D CONFIG_TOUCH_INT=13
+      -D CONFIG_I2C_MASTER_FREQUENCY=50000
+      -D CONFIG_FT6X36_DEBUG=0
+    ```
+
+    | Flag | Value | Notes |
+    |---|---|---|
+    | `BOARD_TYPE_LILIGO_T5_47` | — | Selects the LilyGo board implementation class via the `Board::factory()` method |
+    | `CONFIG_EPD_DISPLAY_TYPE_ED047TC2` | — | Configures the EPDiy library for the 4.7-inch ED047TC2 panel |
+    | `CONFIG_EPD_BOARD_REVISION_LILYGO_T5_47` | — | Sets the EPDiy hardware revision for the LilyGo carrier board |
+    | `SD_CARD_PIN_NUM_MISO` | `GPIO_NUM_14` | SPI MISO pin for the SD card |
+    | `SD_CARD_PIN_NUM_MOSI` | `GPIO_NUM_13` | SPI MOSI pin for the SD card |
+    | `SD_CARD_PIN_NUM_CLK` | `GPIO_NUM_15` | SPI clock pin for the SD card |
+    | `SD_CARD_PIN_NUM_CS` | `GPIO_NUM_12` | SPI chip-select pin for the SD card |
+    | `BATTERY_ADC_CHANNEL` | `ADC1_CHANNEL_0` | ADC channel connected to the battery voltage divider (GPIO36) |
+    | `USE_SPIFFS` | — | Uses the internal SPIFFS filesystem instead of the SD card |
+    | `USE_L58_TOUCH` | — | Enables the L58 capacitive touch controller |
+    | `CONFIG_TOUCH_SDA` | `15` | I2C SDA pin for the touch controller |
+    | `CONFIG_TOUCH_SDL` | `14` | I2C SCL pin for the touch controller |
+    | `CONFIG_TOUCH_INT` | `13` | Interrupt pin from the touch controller |
+    | `CONFIG_I2C_MASTER_FREQUENCY` | `50000` | I2C bus frequency in Hz |
+
+    <Tip>
+      This environment has `USE_SPIFFS` enabled by default. To use the SD card instead, comment out `-D USE_SPIFFS` — the four `SD_CARD_PIN_NUM_*` flags are already wired up and ready.
+    </Tip>
+  </Tab>
+  <Tab title="epdiy">
+    Targets a generic EPDiy v6 board with an ED060XC3 display. UP and DOWN are read from a PCA9555 I/O expander over I2C; touch is disabled for this revision.
+
+    ```ini platformio.ini
+    [env:epdiy]
+    extends = esp32_common
+    build_flags =
+      ${common.build_flags}
+      -DBOARD_TYPE_EPDIY
+      -D CONFIG_EPD_DISPLAY_TYPE_ED060XC3
+      -D CONFIG_EPD_BOARD_REVISION_V6
+      -D CONFIG_EPD_DRIVER_V6_VCOM=1580
+      -D USE_SPIFFS
+      -DSD_CARD_PIN_NUM_MISO=GPIO_NUM_36
+      -DSD_CARD_PIN_NUM_MOSI=GPIO_NUM_0
+      -DSD_CARD_PIN_NUM_CLK=GPIO_NUM_13
+      -DSD_CARD_PIN_NUM_CS=GPIO_NUM_14
+      -D BATTERY_ADC_CHANNEL=ADC1_CHANNEL_6
+      -D CONFIG_TOUCH_SDA=0
+      -D CONFIG_TOUCH_SDL=0
+      -D CONFIG_TOUCH_INT=0
+      -D CONFIG_I2C_MASTER_FREQUENCY=50000
+      -D CONFIG_FT6X36_DEBUG=0
+    lib_ignore =
+      touch
+      FT6X36
+    ```
+
+    | Flag | Value | Notes |
+    |---|---|---|
+    | `BOARD_TYPE_EPDIY` | — | Selects the EPDiy board implementation; button reading uses the `EpdiyV6ButtonControls` class with a PCA9555 I/O expander |
+    | `CONFIG_EPD_DISPLAY_TYPE_ED060XC3` | — | Configures the EPDiy library for the 6-inch ED060XC3 panel |
+    | `CONFIG_EPD_BOARD_REVISION_V6` | — | Selects EPDiy hardware revision 6 |
+    | `CONFIG_EPD_DRIVER_V6_VCOM` | `1580` | VCOM voltage in millivolts for the display |
+    | `BATTERY_ADC_CHANNEL` | `ADC1_CHANNEL_6` | ADC channel connected to the voltage divider (GPIO34 on v6) |
+    | `lib_ignore` | `touch`, `FT6X36` | Excludes touch libraries that conflict with the EPDiy v6 pin layout |
+
+    <Note>
+      The `USE_L58_TOUCH` flag is commented out for this environment. Touch pins are set to 0 as placeholders but the touch and FT6X36 libraries are excluded from compilation via `lib_ignore`.
+    </Note>
+  </Tab>
+  <Tab title="m5_paper">
+    Targets the M5Stack M5Paper, which uses an IT8951-based display controller. This environment uses the SD card by default — SPIFFS is commented out.
+
+    ```ini platformio.ini
+    [env:m5_paper]
+    extends = esp32_common
+    build_flags =
+      ${common.build_flags}
+      -DBOARD_TYPE_M5_PAPER
+      -DCONFIG_EPD_DISPLAY_TYPE_ED047TC2
+      -DCONFIG_EPD_BOARD_REVISION_LILYGO_T5_47
+      -DSD_CARD_PIN_NUM_MISO=GPIO_NUM_13
+      -DSD_CARD_PIN_NUM_MOSI=GPIO_NUM_12
+      -DSD_CARD_PIN_NUM_CLK=GPIO_NUM_14
+      -DSD_CARD_PIN_NUM_CS=GPIO_NUM_4
+      -DBATTERY_ADC_CHANNEL=ADC1_CHANNEL_7
+      ;-D USE_SPIFFS
+    lib_ignore =
+      touch
+      FT6X36
+    ```
+
+    | Flag | Value | Notes |
+    |---|---|---|
+    | `BOARD_TYPE_M5_PAPER` | — | Selects the M5Paper board class, which uses the IT8951 driver rather than EPDiy |
+    | `CONFIG_EPD_DISPLAY_TYPE_ED047TC2` | — | Used for EPDiy drawing code compatibility; does not control the actual M5Paper display driver |
+    | `CONFIG_EPD_BOARD_REVISION_LILYGO_T5_47` | — | Companion setting for the above; provides correct display dimensions for layout |
+    | `SD_CARD_PIN_NUM_MISO` | `GPIO_NUM_13` | SPI MISO pin |
+    | `SD_CARD_PIN_NUM_MOSI` | `GPIO_NUM_12` | SPI MOSI pin |
+    | `SD_CARD_PIN_NUM_CLK` | `GPIO_NUM_14` | SPI clock pin |
+    | `SD_CARD_PIN_NUM_CS` | `GPIO_NUM_4` | SPI chip-select pin |
+    | `BATTERY_ADC_CHANNEL` | `ADC1_CHANNEL_7` | ADC channel for the battery divider (GPIO35) |
+
+    <Tip>
+      The M5Paper has a built-in SD card slot wired to fixed SPI pins, so no additional hardware wiring is needed for storage. To experiment with SPIFFS, uncomment `-D USE_SPIFFS`.
+    </Tip>
+  </Tab>
+  <Tab title="native">
+    A desktop build environment used exclusively for running unit tests with PlatformIO's native test runner. No ESP32 hardware or libraries are involved.
+
+    ```ini platformio.ini
+    [env:native]
+    platform = native
+    test_build_project_src = false
+    targets = test
+    build_flags =
+      -std=c++11
+      -D__MCUXPRESSO
+    lib_deps =
+      https://github.com/leethomason/tinyxml2.git
+    lib_ignore =
+      touch
+      epdiy
+      sd_card
+      spiffs
+      FT6X36
+      m5Paper
+    debug_test = *
+    ```
+
+    All hardware-specific libraries are excluded via `lib_ignore`. The `debug_test = *` setting causes PlatformIO to run every test suite when you invoke `pio test -e native`.
+  </Tab>
+</Tabs>
+
+## Build flag reference
+
+The table below summarises every project-specific preprocessor define and where it is used.
+
+| Flag | Description |
+|---|---|
+| `BOARD_TYPE_LILIGO_T5_47` | Instantiates the LilyGo T5-4.7 board class in `Board::factory()` |
+| `BOARD_TYPE_EPDIY` | Instantiates the EPDiy board class; uses `EpdiyV6ButtonControls` |
+| `BOARD_TYPE_M5_PAPER` | Instantiates the M5Paper board class with the IT8951 driver |
+| `CONFIG_EPD_DISPLAY_TYPE_*` | Passed to the EPDiy library to select the e-paper panel model |
+| `CONFIG_EPD_BOARD_REVISION_*` | Passed to the EPDiy library to select the carrier-board hardware revision |
+| `CONFIG_EPD_DRIVER_V6_VCOM` | VCOM voltage in mV for the EPDiy v6 display |
+| `SD_CARD_PIN_NUM_MISO/MOSI/CLK/CS` | SPI pin assignments for the SD card; used by `SDCard.cpp` |
+| `BATTERY_ADC_CHANNEL` | ADC1 channel number connected to the battery voltage divider; omit to disable the battery indicator |
+| `USE_SPIFFS` | Switches storage from SD card to the internal SPIFFS partition |
+| `BUTONS_ACTIVE_LEVEL` | `0` = active low (pulled high, driven low on press); `1` = active high (note: single-T typo from source) |
+| `LOG_ENABLED` | Enables `ESP_LOGI` / `ESP_LOGE` serial output; comment out to silence logging |
+| `BOARD_HAS_PSRAM` | Signals that PSRAM is present and should be used for large allocations |
+| `USE_L58_TOUCH` | Enables the L58 capacitive touch controller (`L58TouchControls`) |
+| `CONFIG_TOUCH_SDA/SDL/INT` | I2C and interrupt pin assignments for the touch controller |
+| `CONFIG_I2C_MASTER_FREQUENCY` | I2C bus speed in Hz for the touch controller |

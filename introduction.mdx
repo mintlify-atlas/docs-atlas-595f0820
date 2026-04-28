@@ -1,0 +1,37 @@
+---
+title: "Build an open-source ESP32 e-reader for ePub files"
+description: "A DIY ePub reader for ESP32 e-paper boards. Supports M5Paper, LilyGo T5-47, and EPDiy hardware. MIT licensed and open to contributions."
+---
+
+The DIY ESP32 ePub Reader turns an ESP32-based e-paper board into a functional book reader capable of parsing and displaying standard ePub files. It handles ZIP extraction, XML parsing, HTML-to-block layout, dynamic text justification, and deep-sleep power management — all running on a microcontroller with PSRAM. Books from sources like [Project Gutenberg](https://www.gutenberg.org/) load from an SD card or SPIFFS partition and render across three supported hardware platforms.
+
+The project is [MIT licensed](https://github.com/atomic14/diy-esp32-epub-reader/blob/main/LICENSE) and lives on GitHub at [atomic14/diy-esp32-epub-reader](https://github.com/atomic14/diy-esp32-epub-reader). Community contributions — new board ports, bug fixes, and layout improvements — are welcome.
+
+## Key features
+
+- **ePub parsing** — reads ePub archives (ZIP + XML), extracts chapter XHTML files, and handles `<h1>`–`<h6>`, `<p>`, `<div>`, `<b>`, `<i>`, `<img>`, and `<br>` tags
+- **Text layout** — dynamic-programming word wrap and text justification for clean page rendering
+- **Image support** — inline images scaled to fit the display
+- **Four font styles** — regular, bold, italic, and bold-italic; Latin characters and punctuation
+- **Storage flexibility** — SD card (SPI) for large libraries, or SPIFFS for a no-extra-hardware setup
+- **Deep sleep** — auto-sleep after 120 seconds of inactivity; display state persisted to SD card for correct wake-up refresh
+- **Three-button navigation** — UP, DOWN, and SELECT for browsing the book list and turning pages
+- **Optional touch panel** — L58 touch interface supported on LilyGo T5-47
+- **Three supported boards** — LilyGo T5-47, EPDiy V6, and M5Paper
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Clone the repo, select your board environment, and flash your device.
+  </Card>
+  <Card title="Hardware requirements" icon="microchip" href="/hardware-requirements">
+    Supported boards, GPIO pin assignments, PSRAM requirements, and wiring details.
+  </Card>
+  <Card title="Architecture overview" icon="sitemap" href="/architecture/overview">
+    How the ePub parser, layout engine, renderer, and board abstraction layer fit together.
+  </Card>
+  <Card title="Porting to new boards" icon="wrench" href="/customization/porting-new-boards">
+    Implement the Board interface and add a new PlatformIO environment for your hardware.
+  </Card>
+</CardGroup>

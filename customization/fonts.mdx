@@ -1,0 +1,138 @@
+---
+title: "Generating custom fonts for the e-paper display"
+description: "How to regenerate the four Source Sans Pro font headers compiled into the firmware and substitute any TrueType typeface using the generation scripts."
+---
+
+The project ships with pre-generated font data for **Source Sans Pro** in four styles: Regular, Bold, Italic, and Bold-Italic. These are compiled directly into the firmware as C header files in `lib/Fonts/`. If you want to change the typeface, adjust the font size, or extend the character set, you need to regenerate these headers using the scripts in the `scripts/` directory.
+
+## Font format
+
+The font data is stored in a 4-bit-per-pixel format derived from the [vroland/epdiy](https://github.com/vroland/epdiy) font pipeline. When the `--two-color` flag is used (as in the default script), each pixel is quantised to either fully black or fully white. This two-color representation allows the display to use the fast `MODE_DU` update mode, which is significantly quicker than the full `MODE_GC16` greyscale update.
+
+Each font header exports three arrays and one `EpdFont` struct:
+
+- `*Bitmaps` — compressed glyph pixel data (zlib-compressed when `--compress` is used)
+- `*Glyphs` — per-glyph metrics (width, height, advance, bearing, data offset)
+- `*Intervals` — Unicode code point ranges covered by the font
+- An `EpdFont` struct that ties them together and is passed to the renderer
+
+The four generated headers map directly to the font pointers passed to `EpdiyRenderer` and `M5PaperRenderer` at construction time.
+
+## Character set
+
+The default intervals in `scripts/fontconvert.py` cover:
+
+- Basic Latin and extended Latin (U+0020–U+017E)
+- A broad selection of Latin extended-B, IPA extensions, and spacing modifier letters
+- Cyrillic (U+0400–U+04FF)
+- General punctuation, currency symbols, and superscripts/subscripts
+
+Characters outside these ranges will not be present in the generated font and will be silently skipped during rendering. To add additional Unicode ranges, pass `--additional-intervals min,max` (in hex) to `fontconvert.py`, or extend the `intervals` list directly in the script.
+
+## Generating fonts
+
+<Steps>
+  <Step title="Install prerequisites">
+    You need Python 3 and the `freetype-py` library. The shell script creates a virtual environment and installs everything automatically, so no manual `pip install` step is needed on Linux or macOS.
+
+    On Windows you must use **WSL** (Windows Subsystem for Linux) — the shell script does not run natively on Windows.
+
+    <Note>
+      The `scripts/README.md` also mentions `Pillow` as a requirement for the `imgconvert.py` image helper script, but Pillow is not needed for font generation. `freetype-py` is the only dependency required by `fontconvert.py`.
+    </Note>
+  </Step>
+
+  <Step title="Run the generation script">
+    From the `scripts/` directory, run:
+
+    ```bash
+    ./generate_fonts.sh
+    ```
+
+    The script performs the following actions automatically:
+
+    ```bash
+    # Create and activate a Python virtual environment
+    python3 -m venv venv
+    . ./venv/bin/activate
+    pip install --upgrade pip
+    pip install freetype-py
+
+    # Download Source Sans Pro and Open Sans TTF files from Google Fonts
+    curl https://raw.githubusercontent.com/google/fonts/main/ofl/sourcesanspro/SourceSansPro-Regular.ttf -o SourceSansPro-Regular.ttf
+    curl https://raw.githubusercontent.com/google/fonts/main/ofl/sourcesanspro/SourceSansPro-Bold.ttf -o SourceSansPro-Bold.ttf
+    curl https://raw.githubusercontent.com/google/fonts/main/ofl/sourcesanspro/SourceSansPro-Italic.ttf -o SourceSansPro-Italic.ttf
+    curl https://raw.githubusercontent.com/google/fonts/main/ofl/sourcesanspro/SourceSansPro-BoldItalic.ttf -o SourceSansPro-BoldItalic.ttf
+
+    curl https://raw.githubusercontent.com/googlefonts/opensans/.../OpenSans-Regular.ttf -o OpenSans-Regular.ttf
+    # ... (Bold, Italic, BoldItalic variants similarly)
+
+    # Generate each of the four font headers at size 18pt, two-color, compressed
+    python3 fontconvert.py regular_font 18 SourceSansPro-Regular.ttf OpenSans-Regular.ttf --two-color --compress > ../lib/Fonts/regular_font.h
+    python3 fontconvert.py bold_font 18 SourceSansPro-Bold.ttf OpenSans-Bold.ttf --two-color --compress > ../lib/Fonts/bold_font.h
+    python3 fontconvert.py italic_font 18 SourceSansPro-Italic.ttf OpenSans-Italic.ttf --two-color --compress > ../lib/Fonts/italic_font.h
+    python3 fontconvert.py bold_italic_font 18 SourceSansPro-BoldItalic.ttf OpenSans-BoldItalic.ttf --two-color --compress > ../lib/Fonts/bold_italic_font.h
+    ```
+
+    Each call to `fontconvert.py` accepts a font stack (multiple TTF files ordered by descending priority). When a glyph is not found in the primary font, the script falls back to the next font in the stack. Source Sans Pro is used as the primary face, with Open Sans as the fallback.
+  </Step>
+
+  <Step title="Verify the output">
+    After the script completes, four updated header files will be written to `lib/Fonts/`:
+
+    ```
+    lib/Fonts/
+    ├── bold_font.h
+    ├── bold_italic_font.h
+    ├── italic_font.h
+    └── regular_font.h
+    ```
+
+    Each file contains `#pragma once`, a `#include "epd_driver.h"` directive, and the three exported arrays plus the `EpdFont` struct. The filenames and struct names must remain exactly as shown — they are included by name in `M5Paper.cpp`, `Epdiy.cpp`, and `Lilygo_t5_47.cpp`.
+  </Step>
+
+  <Step title="Rebuild and flash">
+    With the updated headers in place, rebuild the project normally with PlatformIO. The new font data will be compiled in and flashed to the device.
+
+    ```bash
+    pio run -e m5_paper --target upload
+    ```
+  </Step>
+</Steps>
+
+## Using a different typeface
+
+<Tip>
+  To substitute a different TTF font, edit `scripts/generate_fonts.sh` and replace the `curl` download URLs and the TTF filenames passed to `fontconvert.py`. You can use any TTF file — just place it in the `scripts/` directory and reference its filename. The font stack mechanism means you can mix two fonts per style to improve coverage.
+</Tip>
+
+For example, to use **Noto Serif** as the primary face with Open Sans as a fallback for missing glyphs:
+
+```bash
+# Download Noto Serif
+curl https://fonts.gstatic.com/s/notoserif/v21/NotoSerif-Regular.ttf -o NotoSerif-Regular.ttf
+
+# Generate with Noto Serif as primary, Open Sans as fallback
+python3 fontconvert.py regular_font 18 NotoSerif-Regular.ttf OpenSans-Regular.ttf --two-color --compress > ../lib/Fonts/regular_font.h
+```
+
+## fontconvert.py reference
+
+`scripts/fontconvert.py` is a modified version of the font conversion tool from the epdiy project. It uses the `freetype-py` bindings to load TrueType faces and renders each glyph at 150 DPI.
+
+```
+usage: fontconvert.py name size fontstack [fontstack ...] [--two-color] [--compress]
+                       [--additional-intervals MIN,MAX]
+
+positional arguments:
+  name          C identifier for the exported EpdFont struct
+  size          Font size in points
+  fontstack     One or more TTF files, ordered by descending priority
+
+optional arguments:
+  --two-color               Quantise pixels to black/white only (enables MODE_DU)
+  --compress                zlib-compress glyph bitmap data
+  --additional-intervals    Extra Unicode intervals to include, as hex MIN,MAX pairs
+```
+
+Output is written to stdout as a C header file, which `generate_fonts.sh` redirects into `lib/Fonts/`.

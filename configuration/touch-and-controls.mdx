@@ -1,0 +1,205 @@
+---
+title: "Touch and button controls configuration"
+description: "Configure GPIO push buttons and L58 capacitive touch controls for navigation in the ESP32 e-paper reader, including deep sleep wakeup behaviour."
+---
+
+The reader supports two input methods: three physical GPIO buttons and an optional L58 capacitive touch controller. Both feed events into the same `UIAction` pipeline so the rest of the application does not need to know which input device is present. The active input method is selected through build flags in `platformio.ini`; button polarity and pin assignments are also controlled there.
+
+<Note>
+The `UIAction` enum (`src/boards/controls/Actions.h`) defines all possible input events:
+
+```cpp
+typedef enum {
+  NONE,
+  UP,
+  DOWN,
+  SELECT,
+  LAST_INTERACTION
+} UIAction;
+```
+
+- **UP** — moves to the previous item in the book list, or to the previous page while reading
+- **DOWN** — moves to the next item in the book list, or to the next page while reading
+- **SELECT** — opens the selected ePub, or returns to the book list from reading mode
+- **NONE** — no action; the default/idle state
+- **LAST_INTERACTION** — signals that the screen was touched outside a button region (touch only)
+</Note>
+
+<Tabs>
+  <Tab title="Button controls">
+    ## GPIO button controls
+
+    `GPIOButtonControls` implements three independent push-buttons mapped to UP, DOWN, and SELECT. Each button is attached to a GPIO pin and monitored via an interrupt-driven `GPIOButton` instance. The same class handles the correct deep-sleep wakeup mechanism depending on whether the buttons are wired active-low or active-high.
+
+    For the EPDiy v6 board, UP and DOWN are read from a PCA9555 I/O expander over I2C via `EpdiyV6ButtonControls`; SELECT remains a direct GPIO pin. Both implementations share the same `ButtonControls` interface.
+
+    ### Button logic level
+
+    The `BUTONS_ACTIVE_LEVEL` build flag tells the firmware what logic level a button produces when pressed:
+
+    | Value | Wiring | Pull resistor | Deep sleep wakeup |
+    |---|---|---|---|
+    | `0` | Button connects GPIO to GND when pressed | Internal pull-up enabled | ULP (Ultra Low Power coprocessor) |
+    | `1` | Button connects GPIO to VCC when pressed | Internal pull-down enabled | EXT1 |
+
+    Active-low buttons are the most common in hobby hardware. Active-high buttons can use the simpler EXT1 wakeup source because EXT1 can directly trigger on a high level; active-low buttons require the ULP to poll the RTC GPIOs at 100 ms intervals during deep sleep.
+
+    ```ini platformio.ini
+    ; buttons are low when pressed (active low — most common)
+    -DBUTONS_ACTIVE_LEVEL=0
+
+    ; buttons are high when pressed (active high)
+    -DBUTONS_ACTIVE_LEVEL=1
+    ```
+
+    ### Deep sleep wakeup
+
+    `GPIOButtonControls::setup_deep_sleep()` configures the correct wakeup source before the ESP32 enters deep sleep:
+
+    <AccordionGroup>
+      <Accordion title="Active-low buttons (ULP wakeup)">
+        The three GPIO pins are configured as RTC inputs with pull-ups enabled. A small ULP program (`ulp/main.S`) polls them every 100 ms. When any pin is driven low the ULP wakes the main CPU.
+
+        ```cpp
+        // Active low: use ULP
+        rtc_gpio_pullup_en(gpio_up);
+        rtc_gpio_pullup_en(gpio_down);
+        rtc_gpio_pullup_en(gpio_select);
+        ulp_set_wakeup_period(0, 100 * 1000); // 100 ms polling
+        ulp_run(&ulp_entry - RTC_SLOW_MEM);
+        ```
+
+        After wakeup, `get_deep_sleep_action()` reads the `ulp_gpio_status` variable written by the ULP to determine which button was pressed.
+      </Accordion>
+      <Accordion title="Active-high buttons (EXT1 wakeup)">
+        The three GPIO pins are configured as RTC inputs with pull-downs enabled. `esp_sleep_enable_ext1_wakeup` is called with `ESP_EXT1_WAKEUP_ANY_HIGH` so any button press wakes the device immediately.
+
+        ```cpp
+        // Active high: use EXT1
+        rtc_gpio_pulldown_en(gpio_up);
+        rtc_gpio_pulldown_en(gpio_down);
+        rtc_gpio_pulldown_en(gpio_select);
+        esp_sleep_enable_ext1_wakeup(
+          (1ULL << gpio_up) | (1ULL << gpio_down) | (1ULL << gpio_select),
+          ESP_EXT1_WAKEUP_ANY_HIGH
+        );
+        ```
+
+        After wakeup, `get_deep_sleep_action()` calls `esp_sleep_get_ext1_wakeup_status()` to identify the button.
+      </Accordion>
+    </AccordionGroup>
+
+    ### Board-specific button pins
+
+    Button GPIO pins are typically hard-coded in each board's class rather than exposed as build flags. The `BUTONS_ACTIVE_LEVEL` flag is the only button-related define you need to set in `platformio.ini`. Refer to the schematic for your specific board to identify the correct GPIO numbers when porting to new hardware.
+
+    ### Adding buttons to a new board
+
+    <Steps>
+      <Step title="Identify the GPIO pins">
+        Consult your board's schematic to find the three GPIO pins connected to your buttons and determine whether they are active-low or active-high.
+      </Step>
+      <Step title="Set the active level flag">
+        Add `-DBUTONS_ACTIVE_LEVEL=0` (or `1`) to your environment's `build_flags` in `platformio.ini`.
+      </Step>
+      <Step title="Instantiate GPIOButtonControls">
+        In your board class, return a `GPIOButtonControls` object from `get_button_controls()`, passing the three GPIO numbers and the active level:
+
+        ```cpp
+        ButtonControls *MyBoard::get_button_controls(xQueueHandle ui_queue) {
+          return new GPIOButtonControls(
+            GPIO_NUM_38,  // UP
+            GPIO_NUM_37,  // DOWN
+            GPIO_NUM_39,  // SELECT
+            BUTONS_ACTIVE_LEVEL,
+            [ui_queue](UIAction action) {
+              xQueueSend(ui_queue, &action, 0);
+            }
+          );
+        }
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Touch controls">
+    ## L58 touch controls
+
+    The LilyGo T5-4.7 board includes an L58 capacitive touch controller wired over I2C. When enabled, `L58TouchControls` draws three on-screen buttons at the top of the display (DOWN, UP, SELECT) and translates tap events into `UIAction` values via a background FreeRTOS task.
+
+    ### Enabling touch
+
+    Add `-D USE_L58_TOUCH` to your environment's `build_flags`. You must also supply the four I2C and interrupt pin defines:
+
+    ```ini platformio.ini
+    -D USE_L58_TOUCH
+    -D CONFIG_TOUCH_SDA=15
+    -D CONFIG_TOUCH_SDL=14
+    -D CONFIG_TOUCH_INT=13
+    -D CONFIG_I2C_MASTER_FREQUENCY=50000
+    ```
+
+    The `L58TouchControls.cpp` file is wrapped in `#ifdef USE_L58_TOUCH`, so it compiles to nothing if the flag is absent.
+
+    ### Pin configuration reference
+
+    | Flag | Purpose | LilyGo T5-4.7 value |
+    |---|---|---|
+    | `CONFIG_TOUCH_SDA` | I2C data line (SDA) GPIO | `15` |
+    | `CONFIG_TOUCH_SDL` | I2C clock line (SCL) GPIO | `14` |
+    | `CONFIG_TOUCH_INT` | Touch controller interrupt GPIO | `13` |
+    | `CONFIG_I2C_MASTER_FREQUENCY` | I2C bus frequency in Hz | `50000` |
+    | `CONFIG_FT6X36_DEBUG` | Debug verbosity for the FT6X36 driver | `0` |
+
+    ### Board support
+
+    | Environment | Touch support |
+    |---|---|
+    | `lilygo_t5_47` | Enabled — `USE_L58_TOUCH` defined, touch and FT6X36 libraries included |
+    | `epdiy` | Disabled — `USE_L58_TOUCH` commented out, `lib_ignore = touch FT6X36` |
+    | `m5_paper` | Disabled — `lib_ignore = touch FT6X36` |
+    | `native` | Disabled — `lib_ignore` excludes all hardware libraries |
+
+    <Note>
+      The `epdiy` environment sets the touch pin defines to `0` as placeholders but excludes the touch libraries entirely via `lib_ignore`. Enabling touch on EPDiy v6 requires un-commenting `-D USE_L58_TOUCH`, removing the `lib_ignore` entries, and updating the pin numbers to match the actual board wiring.
+    </Note>
+
+    ### On-screen button layout
+
+    When touch is active, `L58TouchControls::render()` draws three labelled regions at the very top of the display before the content area begins. A 35-pixel top margin is set so that page content starts below the touch buttons:
+
+    | Region | X position | Action |
+    |---|---|---|
+    | Left box (x: 10–130) | 10 px | DOWN |
+    | Centre box (x: 150–270) | 150 px | UP |
+    | Right box (x: 300–420) | 300 px | SELECT |
+
+    Tapping anywhere outside these three regions fires `LAST_INTERACTION`, which resets the inactivity timer without navigating.
+
+    ### How the touch task works
+
+    ```cpp
+    // A dedicated FreeRTOS task spins calling ts->loop()
+    void touchTask(void *param) {
+      L58TouchControls *controls = (L58TouchControls *)param;
+      for (;;) {
+        controls->ts->loop();
+      }
+    }
+    ```
+
+    The L58Touch library calls `touchHandler` on tap events, which delegates to `L58TouchControls::handleTouch()`. That method maps the `(x, y)` coordinate to a `UIAction` and dispatches it via the registered callback.
+
+    ### Disabling touch on a specific environment
+
+    To disable touch, remove `-D USE_L58_TOUCH` and add `lib_ignore` entries for the touch libraries:
+
+    ```ini platformio.ini
+    ; Do NOT define USE_L58_TOUCH
+    lib_ignore =
+      touch
+      FT6X36
+    ```
+
+    `Board::get_touch_controls()` returns a no-op `TouchControls` base instance by default when `L58TouchControls` is not instantiated, so no code changes are required.
+  </Tab>
+</Tabs>

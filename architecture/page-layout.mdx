@@ -1,0 +1,156 @@
+---
+title: "Text justification and page layout algorithm"
+description: "How word widths are measured, lines are broken with dynamic programming, text is justified, and content is paginated to fit the e-paper display."
+---
+
+After `RubbishHtmlParser` produces a flat list of blocks, `layout()` converts that list into a sequence of `Page` objects. Each `Page` holds a list of `PageElement` records — either a `PageLine` (one rendered line from a `TextBlock`) or a `PageImage` — each with a pre-computed `y_pos`. At render time the system only needs to iterate the elements of a single page and issue draw calls.
+
+## Layout pipeline
+
+<Steps>
+  <Step title="Measure word widths">
+    For every `TextBlock`, `TextBlock::layout()` calls `renderer->get_text_width(word, is_bold, is_italic)` for each word and stores the results in `word_widths`. This is the only step that depends on the specific renderer; all subsequent steps work purely with integer pixel values.
+  </Step>
+  <Step title="Break text into lines (dynamic programming)">
+    A bottom-up DP algorithm finds the line-break positions that minimise the total squared whitespace across all lines in the block. The result is stored in `TextBlock::line_breaks` — a vector of word indices at which each line ends.
+  </Step>
+  <Step title="Compute word x positions">
+    For each line the algorithm distributes the spare horizontal space between words. For justified lines this makes the inter-word spacing slightly wider than the natural space width. The last line of a block and any `CENTER_ALIGN` or `RIGHT_ALIGN` blocks use a fixed space width and offset the starting x instead.
+  </Step>
+  <Step title="Lay out image blocks">
+    `ImageBlock::layout()` calls `renderer->get_image_size()` to decode the image dimensions, then scales the image to fit within the page width and height if necessary. The image is horizontally centered.
+  </Step>
+  <Step title="Fill pages">
+    `RubbishHtmlParser::layout()` iterates all blocks in order, tracking the current `y` position. When a text line or image would overflow the page height, a new `Page` is created and `y` resets to zero. A half-line gap is added after each text block.
+  </Step>
+</Steps>
+
+## Dynamic programming word wrap
+
+The algorithm is a direct implementation of the classic text-justification DP described in [MIT 6.006 lecture 20](https://www.youtube.com/watch?v=ENyox7kNKeY). A GeeksForGeeks reference implementation was adapted with minor modifications.
+
+The cost model:
+
+- **Cost of a line** = `(page_width - sum_of_word_widths_and_spaces) ^ 2`
+- **Cost of the last line** = `0` (no penalty for the trailing short line)
+
+```cpp
+// DP table: dp[i] = minimum cost of lines starting at word i
+int dp[n];
+// ans[i] = index of the last word on the line starting at word i
+size_t ans[n];
+
+dp[n - 1] = 0;
+ans[n - 1] = n - 1;
+
+for (int i = n - 2; i >= 0; i--)
+{
+  int currlen = -1;
+  dp[i] = INT_MAX;
+
+  for (int j = i; j < n; j++)
+  {
+    currlen += (word_widths[j] + space_width);
+    if (currlen > page_width)
+      break;
+
+    int cost = (j == n - 1)
+        ? 0
+        : (page_width - currlen) * (page_width - currlen) + dp[j + 1];
+
+    if (cost < dp[i])
+    {
+      dp[i] = cost;
+      ans[i] = j;
+    }
+  }
+}
+```
+
+After the DP pass, `line_breaks` is built by walking `ans` from `i = 0` until the end:
+
+```cpp
+size_t i = 0;
+while (i < n)
+{
+  i = ans[i] + 1;
+  line_breaks.push_back(i);
+}
+```
+
+## Justification and alignment
+
+Once line breaks are known, word x positions are computed line by line. The `BLOCK_STYLE` enum controls the spacing mode:
+
+```cpp
+typedef enum
+{
+  JUSTIFIED    = 0,
+  LEFT_ALIGN   = 1,
+  CENTER_ALIGN = 2,
+  RIGHT_ALIGN  = 3,
+} BLOCK_STYLE;
+```
+
+For justified lines (all lines except the last of a `JUSTIFIED` block):
+
+```cpp
+float actual_spacing = spare_space / float(number_words - 1);
+```
+
+For centered blocks (used for headings), the starting x is offset to visually center the line:
+
+```cpp
+float xpos = (spare_space - (number_words - 1) * space_width) / 2;
+```
+
+## Page and PageElement types
+
+The `Page` struct holds a vector of `PageElement` pointers. There are two concrete element types:
+
+```cpp
+// A single rendered line from a TextBlock
+class PageLine : public PageElement
+{
+public:
+  TextBlock *block;
+  int        line_break_index;   // which line within the block
+  // y_pos inherited from PageElement
+};
+
+// A scaled image
+class PageImage : public PageElement
+{
+public:
+  ImageBlock *block;
+  // y_pos inherited from PageElement
+};
+```
+
+`Page::render()` iterates elements and dispatches to `block->render(renderer, ...)`. For `PageLine` this calls `TextBlock::render()` which iterates the words on that line and issues individual `draw_text()` calls using the pre-computed `word_xpos` values.
+
+## Margin system
+
+Margins are set in `main_task` before any layout occurs:
+
+```cpp
+renderer->set_margin_top(35);   // reserve space for the battery indicator
+renderer->set_margin_left(10);
+renderer->set_margin_right(10);
+```
+
+`get_page_width()` and `get_page_height()` subtract the relevant margins from the physical display dimensions, so the layout engine works entirely in content-area coordinates and never needs to know the margin values directly.
+
+<Info>
+`margin_bottom` defaults to zero and is not set by the current firmware. The page height returned by `get_page_height()` therefore extends to the bottom edge of the physical display.
+</Info>
+
+## Half-line block gap
+
+After all lines from a text block are placed, a half-line gap is inserted before the next block:
+
+```cpp
+y += line_height * 0.5;
+```
+
+This provides visual paragraph separation without the cost of a full blank line.

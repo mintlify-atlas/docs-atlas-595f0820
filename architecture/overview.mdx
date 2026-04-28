@@ -1,0 +1,112 @@
+---
+title: "How the ESP32 ePub reader works"
+description: "A walkthrough of the ESP32 ePub reader firmware: board abstraction layer, ePub parsing pipeline, UI state machine, and deep sleep cycle."
+---
+
+The ESP32 ePub reader is built around a small set of cooperating subsystems. A **board abstraction layer** isolates hardware differences so the same parsing and rendering code runs on the M5Paper, the LilyGo T5-47, and any EPDiy-compatible display. Above that sits the **ePub parsing pipeline**, which unzips the archive, extracts metadata, and hands XHTML chapter content to the HTML parser. The rendered output is controlled by a three-state **UI state machine** that persists across deep sleep using ESP32 RTC memory.
+
+## Component overview
+
+```
+┌─────────────────────────────────────────────────────┐
+│                     main_task                        │
+│  ┌──────────────┐   ┌───────────────────────────┐   │
+│  │  Board       │   │       UI State Machine     │   │
+│  │  - power_up()│   │  SELECTING_EPUB            │   │
+│  │  - Renderer  │   │  SELECTING_TABLE_CONTENTS  │   │
+│  │  - Controls  │   │  READING_EPUB              │   │
+│  │  - Battery   │   └───────────────────────────┘   │
+│  └──────┬───────┘               │                    │
+│         │ Renderer              │ EpubList / EpubToc │
+│         ▼                       ▼   / EpubReader      │
+│  ┌──────────────┐   ┌───────────────────────────┐   │
+│  │  Renderer    │   │  Epub (ZipFile + TinyXML2) │   │
+│  │  - draw_text │   │  RubbishHtmlParser         │   │
+│  │  - draw_image│   │  Page layout engine        │   │
+│  └──────────────┘   └───────────────────────────┘   │
+└─────────────────────────────────────────────────────┘
+```
+
+## Startup sequence
+
+The ESP-IDF entry point `app_main` configures log levels and then pins `main_task` to core 1 with a 32 KB stack.
+
+```cpp
+void app_main()
+{
+  esp_log_level_set("main", LOG_LEVEL);
+  // ...additional log channels...
+  xTaskCreatePinnedToCore(main_task, "main_task", 32768, NULL, 1, NULL, 1);
+}
+```
+
+`main_task` brings up hardware in a fixed order:
+
+<Steps>
+  <Step title="Power up the board">
+    `Board::factory()` selects the correct concrete board at compile time and calls `board->power_up()` to enable display power and any required peripherals.
+  </Step>
+  <Step title="Initialise the renderer">
+    `board->get_renderer()` returns a `Renderer` subclass tied to the physical display. Margins are set here: `margin_top = 35` (battery indicator area), `margin_left = 10`, `margin_right = 10`.
+  </Step>
+  <Step title="Mount the filesystem">
+    `board->start_filesystem()` mounts either an SD card or SPIFFS, depending on the `USE_SPIFFS` build flag. All ePub files and the display state buffer live under `/fs/`.
+  </Step>
+  <Step title="Configure controls">
+    A FreeRTOS queue (`xQueueHandle ui_queue`) is created. `ButtonControls` and `TouchControls` objects post `UIAction` values (UP, DOWN, SELECT) to this queue.
+  </Step>
+  <Step title="Handle wake source">
+    If the device woke from deep sleep, `renderer->hydrate()` restores the previous display framebuffer from disk and the button that triggered wake is replayed as a UI action. Otherwise the screen is reset and the ePub list is shown.
+  </Step>
+  <Step title="Event loop">
+    The task loops, draining `ui_queue` with a 60-second timeout, updating the battery indicator, and flushing the display. After 120 seconds of inactivity the device dehydrates the display buffer and enters deep sleep.
+  </Step>
+</Steps>
+
+## UI state machine
+
+The three application states are held in an `enum` stored in RTC memory so they survive deep sleep:
+
+```cpp
+typedef enum
+{
+  SELECTING_EPUB,
+  SELECTING_TABLE_CONTENTS,
+  READING_EPUB
+} UIState;
+
+// Survives deep sleep (not zeroed on wake)
+RTC_NOINIT_ATTR UIState ui_state = SELECTING_EPUB;
+```
+
+| State | Description | SELECT action |
+|---|---|---|
+| `SELECTING_EPUB` | Browse the list of ePub files on the filesystem | Opens the table of contents |
+| `SELECTING_TABLE_CONTENTS` | Navigate the NCX table of contents | Jumps to the chosen section |
+| `READING_EPUB` | Page through the current chapter | Returns to the ePub list |
+
+## Board abstraction layer
+
+`Board` is a pure-virtual base class. Each supported target provides a concrete subclass:
+
+- **`Epdiy`** — EPDiy parallel e-paper displays (LilyGo T5-47, EPDiy V6, etc.)
+- **`M5Paper`** — M5Stack M5Paper with IT8951 controller
+
+The renderer returned by `get_renderer()` implements the `Renderer` interface, which exposes text measurement, drawing primitives, and the `dehydrate()` / `hydrate()` deep sleep helpers.
+
+## Sub-system pages
+
+<CardGroup cols={2}>
+  <Card title="ePub file parsing" icon="file-zip" href="/architecture/epub-parsing">
+    How ZIP archives are opened, `content.opf` is parsed, and the spine and table of contents are built.
+  </Card>
+  <Card title="XHTML parsing and block rendering" icon="code" href="/architecture/html-rendering">
+    How XHTML chapter files are turned into a flat list of text and image blocks.
+  </Card>
+  <Card title="Page layout algorithm" icon="align-justify" href="/architecture/page-layout">
+    Dynamic-programming word wrap, line justification, and page-fill logic.
+  </Card>
+  <Card title="Deep sleep and display state" icon="moon" href="/architecture/deep-sleep">
+    RTC memory, dehydrate/hydrate, and wake-source configuration.
+  </Card>
+</CardGroup>

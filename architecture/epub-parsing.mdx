@@ -1,0 +1,151 @@
+---
+title: "ePub file parsing on the ESP32"
+description: "How ePub zip archives are opened with miniz, content.opf metadata is extracted, and the spine and NCX table of contents are built."
+---
+
+An ePub file is not a proprietary binary format — it is a standard ZIP archive containing XML metadata and a collection of XHTML documents. Parsing one on a memory-constrained microcontroller requires careful management of heap allocations, and the choice of ZIP and XML libraries must account for the limited stack and PSRAM access patterns of the ESP32.
+
+## What is an ePub?
+
+An ePub archive has a well-defined internal structure:
+
+```
+my-book.epub
+├── META-INF/
+│   └── container.xml        ← points to the OPF package file
+├── OEBPS/
+│   ├── content.opf          ← metadata, manifest, spine
+│   ├── toc.ncx              ← NCX table of contents
+│   ├── chapter01.xhtml
+│   ├── chapter02.xhtml
+│   └── images/
+│       └── cover.jpg
+```
+
+`META-INF/container.xml` is always the starting point. It contains a `<rootfile>` element whose `full-path` attribute points to the OPF package file (typically `OEBPS/content.opf`).
+
+## The ZipFile wrapper
+
+The standard miniz library built into the ESP32 ROM has multifile archive support disabled. The project vendors a patched version of [miniz 2.2.0](https://github.com/lbernstone/miniz-esp32) that restores this support and allows decompression into PSRAM.
+
+A thin `ZipFile` class wraps the two miniz operations used by the reader:
+
+```cpp
+class ZipFile
+{
+public:
+  ZipFile(const char *filename);
+
+  // Allocates and returns the decompressed contents; caller must free().
+  uint8_t *read_file_to_memory(const char *filename, size_t *size = nullptr);
+
+  // Extracts directly to a destination file path on the filesystem.
+  bool read_file_to_file(const char *filename, const char *dest);
+};
+```
+
+`read_file_to_memory` uses `calloc` so the returned buffer is always null-terminated — important because the contents are passed directly to TinyXML2's `Parse()` without an extra copy.
+
+## TinyXML2 for XML and XHTML
+
+Both the OPF metadata and the XHTML chapter content are XML, so the same [TinyXML2](https://github.com/leethomason/tinyxml2) library handles both. TinyXML2 parses in-place from a caller-supplied buffer (no hidden allocations), which suits the ESP32's constrained heap well.
+
+## The Epub class
+
+The `Epub` class orchestrates the three-phase parse of an ePub file:
+
+```cpp
+class Epub
+{
+public:
+  Epub(const std::string &path);
+  bool load();
+
+  const std::string &get_title();
+  const std::string &get_cover_image_item();
+
+  // Spine — reading order
+  std::string &get_spine_item(int spine_index);
+  int get_spine_item_id(std::string spine_key);
+  int get_spine_items_count();
+
+  // Table of contents (from NCX file)
+  EpubTocEntry &get_toc_item(int toc_index);
+  int get_toc_items_count();
+  int get_spine_index_for_toc_index(int toc_index);
+
+  // Retrieve the raw bytes of any item by its href
+  uint8_t *get_item_contents(const std::string &item_href, size_t *size = nullptr);
+};
+```
+
+### Phase 1 — locate content.opf
+
+`find_content_opf_file()` opens the ZIP, reads `META-INF/container.xml`, and extracts the `full-path` of the root OPF file. The base path prefix (e.g. `OEBPS/`) is recorded for later use when resolving relative hrefs.
+
+### Phase 2 — parse content.opf
+
+`parse_content_opf()` reads and parses the OPF file. It extracts:
+
+- **`<metadata>`** — the `<dc:title>` element and the `cover` `<meta>` reference
+- **`<manifest>`** — a flat map from item `id` to file `href`; also identifies the NCX item (`id="ncx"`)
+- **`<spine>`** — an ordered list of `<itemref idref="...">` elements that defines reading order
+
+The spine is stored as a `vector<pair<string, string>>` of `(id, resolved_href)` pairs.
+
+### Phase 3 — parse toc.ncx
+
+`parse_toc_ncx_file()` reads the NCX file and walks the `<navMap>` → `<navPoint>` hierarchy to populate the TOC. Each entry records title, href, optional anchor fragment, and nesting level:
+
+```cpp
+class EpubTocEntry
+{
+public:
+  std::string title;
+  std::string href;
+  std::string anchor;
+  int level;
+};
+```
+
+`get_spine_index_for_toc_index()` matches a TOC entry's href back to a spine index so the reader can jump directly to any chapter.
+
+## State persisted in RTC memory
+
+The reader keeps a compact snapshot of the epub list in RTC memory so it survives deep sleep without re-scanning the filesystem. Key constants from `State.h`:
+
+```cpp
+const int MAX_EPUB_LIST_SIZE = 20;   // maximum books tracked
+const int MAX_PATH_SIZE      = 256;  // filesystem path length
+const int MAX_TITLE_SIZE     = 100;  // title display length
+
+typedef struct
+{
+  char     path[MAX_PATH_SIZE];
+  char     title[MAX_TITLE_SIZE];
+  uint16_t current_section;
+  uint16_t current_page;
+  uint16_t pages_in_current_section;
+} EpubListItem;
+
+typedef struct
+{
+  int         previous_rendered_page;
+  int         previous_selected_item;
+  int         selected_item;
+  int         num_epubs;
+  bool        is_loaded;
+  EpubListItem epub_list[MAX_EPUB_LIST_SIZE];
+} EpubListState;
+```
+
+`EpubListState` is declared `RTC_DATA_ATTR` in `main.cpp`, which places it in the 8 KB RTC slow memory that is retained during deep sleep.
+
+## Spine vs table of contents
+
+<Note>
+The **spine** and the **table of contents** serve different purposes and come from different files.
+
+- The **spine** (from `content.opf`) is an ordered list of every content document in the book and defines the default reading order. Navigation with UP/DOWN pages through the spine sequentially.
+- The **table of contents** (from `toc.ncx`) is a human-readable hierarchy of named sections. The `SELECTING_TABLE_CONTENTS` state lets the user jump to any entry, which maps back to a spine index via `get_spine_index_for_toc_index()`.
+</Note>

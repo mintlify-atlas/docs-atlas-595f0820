@@ -1,0 +1,99 @@
+---
+title: "Contributing to the DIY ESP32 ePub Reader"
+description: "How to contribute bug fixes, new board support, layout improvements, and other enhancements to the DIY ESP32 ePub reader project."
+---
+
+The DIY ESP32 ePub Reader is an open project and contributions of all kinds are welcome. Whether you have a new e-paper board you want to test, a bug you've tracked down, or an idea for improving the layout engine, the project is happy to accept pull requests. The codebase is intentionally kept approachable, and the author is available to answer questions about the internals.
+
+You can find additional notes and research in the [project wiki on GitHub](https://github.com/atomic14/diy-esp32-epub-reader/wiki), and join the community via the [Hackaday project page](https://hackaday.io/project/181938-diy-epub-reader) and its [public chat room](https://hackaday.io/messages/room/299747).
+
+## Ways to contribute
+
+<CardGroup cols={2}>
+  <Card title="Test on new boards" icon="microchip">
+    Try the project on any e-paper ESP32 board you have. If it works with minor fixes, open a pull request adding the board class and platformio.ini environment. See the [porting guide](/customization/porting-new-boards) for step-by-step instructions.
+  </Card>
+  <Card title="Report and fix bugs" icon="bug">
+    File issues on GitHub if you find unexpected behaviour. Better yet, trace the bug and open a PR with a fix. The issue tracker is the right place to discuss a bug before working on a larger change.
+  </Card>
+  <Card title="Improve text layout" icon="align-left">
+    The current layout engine works but has known gaps: pages are not broken at semantically appropriate points, CSS from the ePub is not parsed, and only one font size is used regardless of heading level. These are good areas for incremental improvement.
+  </Card>
+  <Card title="Improve image rendering" icon="image">
+    Displaying the ePub book list with cover images can be slow, especially for large JPEG covers. Optimising the image decode pipeline or adding a thumbnail cache would improve the user experience noticeably.
+  </Card>
+</CardGroup>
+
+## Known improvement areas
+
+The README lists several specific areas where the project could be extended:
+
+<AccordionGroup>
+  <Accordion title="Page break hinting">
+    The XHTML chapter files contain hints about suitable page break locations (CSS `page-break-before`, `page-break-after`). The current renderer ignores these. Extracting and respecting page break hints would make the layout feel considerably more polished.
+  </Accordion>
+  <Accordion title="CSS parsing">
+    ePub files include CSS stylesheets that specify fonts, sizes, and text alignment. The project currently ignores CSS entirely and applies a fixed set of styles. Even partial CSS support — font-weight, font-style, text-align — would improve fidelity for well-formatted ePubs.
+  </Accordion>
+  <Accordion title="Multiple font sizes">
+    Headings (`<h1>`, `<h2>`, etc.) are currently rendered in the same size as body text, just in bold. Supporting proportionally larger fonts for headings would require generating additional font headers or scaling the existing ones at render time.
+  </Accordion>
+  <Accordion title="Image rendering performance">
+    The book list page decodes full-resolution cover images on every render. A thumbnail cache stored on the SD card would avoid repeated decoding and make list navigation much faster.
+  </Accordion>
+</AccordionGroup>
+
+## Building and running tests
+
+The project uses PlatformIO. The `env:native` environment compiles the epub parsing library for the host machine so that unit tests can run without hardware.
+
+<Steps>
+  <Step title="Clone the repository recursively">
+    The project uses git submodules, so a plain `git clone` will leave the dependencies missing.
+
+    ```bash
+    git clone --recursive git@github.com:atomic14/diy-esp32-epub-reader.git
+    ```
+  </Step>
+
+  <Step title="Run the unit tests">
+    Use the PlatformIO CLI to run the test suite against the native environment:
+
+    ```bash
+    pio test -e native
+    ```
+
+    The native environment excludes the hardware-specific libraries (`epdiy`, `touch`, `sd_card`, `spiffs`, `FT6X36`, `m5Paper`) and runs only the platform-independent epub parsing tests.
+  </Step>
+
+  <Step title="Build for a hardware target">
+    To verify your changes compile for a real device, build one or more of the hardware environments:
+
+    ```bash
+    pio run -e lilygo_t5_47 -e epdiy -e m5_paper
+    ```
+
+    This is exactly what the GitHub Actions CI workflow runs on every push.
+  </Step>
+</Steps>
+
+## Continuous integration
+
+Every push to the repository triggers the `build-test-on-push.yml` workflow. It builds all three hardware environments and runs the native test suite:
+
+```yaml
+- name: Run PlatformIO
+  run: pio run -e lilygo_t5_47 -e epdiy -e m5_paper
+- name: Run tests
+  run: pio test -e native
+```
+
+Pull requests should pass this workflow before being merged. If you are adding a new board environment, add it to the `pio run` command in the workflow file as well.
+
+<Note>
+  The project wiki at [github.com/atomic14/diy-esp32-epub-reader/wiki](https://github.com/atomic14/diy-esp32-epub-reader/wiki) contains additional research notes and implementation details that did not make it into the main README. It is worth checking before starting work on a larger change.
+</Note>
+
+<Tip>
+  If you are unsure about any aspect of adding a new board — GPIO assignments, display initialisation, deep sleep wakeup sources — ask in the [Hackaday chat room](https://hackaday.io/messages/room/299747). The maintainer is active there and happy to help get new hardware working.
+</Tip>

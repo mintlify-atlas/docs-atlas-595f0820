@@ -1,0 +1,155 @@
+---
+title: "Deep sleep and display state persistence"
+description: "How the ESP32 firmware saves the e-paper framebuffer and UI state before deep sleep, configures ULP or EXT1 wake sources, and restores state on wake."
+---
+
+E-paper displays retain their image without power, but the ESP32 microcontroller does not retain normal RAM when in deep sleep. The firmware uses three mechanisms to preserve state across sleep cycles: **RTC memory** for small structured data, **filesystem storage** for the large display framebuffer, and **ULP or EXT1 wakeup** sources that map directly to the physical buttons.
+
+## Inactivity timeout
+
+`main_task` tracks the timestamp of the last button or touch event. The sleep trigger is a 120-second timeout checked inside the event loop:
+
+```cpp
+int64_t last_user_interaction = esp_timer_get_time();
+while (esp_timer_get_time() - last_user_interaction < 120 * 1000 * 1000)
+{
+  UIAction ui_action = NONE;
+  if (xQueueReceive(ui_queue, &ui_action, pdMS_TO_TICKS(60000)) == pdTRUE)
+  {
+    if (ui_action != NONE)
+    {
+      last_user_interaction = esp_timer_get_time();
+      // handle action...
+    }
+  }
+  // update battery indicator...
+  renderer->flush_display();
+}
+```
+
+`120 * 1000 * 1000` microseconds equals exactly 120 seconds.
+
+<Note>
+The README states 30 seconds; the code in `main.cpp` uses 120 seconds. The code is authoritative.
+</Note>
+
+## Sleep/wake flow
+
+<Steps>
+  <Step title="Dehydrate the display framebuffer">
+    `renderer->dehydrate()` compresses the framebuffer with miniz (`tdefl_compress_mem_to_heap`) and writes it to `/fs/front_buffer.z`. Compression is used because writing to the SD card or SPIFFS is slow and the raw framebuffer can be several hundred kilobytes.
+  </Step>
+  <Step title="Stop the filesystem">
+    `board->stop_filesystem()` unmounts the SD card or SPIFFS cleanly before power is removed.
+  </Step>
+  <Step title="Board-level sleep preparation">
+    `board->prepare_to_sleep()` performs any board-specific shutdown (e.g. disabling the e-paper power rail).
+  </Step>
+  <Step title="Configure the wake source">
+    `esp_sleep_enable_ulp_wakeup()` is called unconditionally. Individual button controls call `button_controls->setup_deep_sleep()` to register the specific GPIO pins or EXT1 mask for the target board.
+  </Step>
+  <Step title="Enter deep sleep">
+    A 500 ms delay allows any hardware to settle, then `esp_deep_sleep_start()` powers down the CPU.
+  </Step>
+  <Step title="Wake and hydrate">
+    On the next boot `main_task` calls `button_controls->did_wake_from_deep_sleep()`. If true, `renderer->hydrate()` reads `/fs/front_buffer.z`, decompresses it back into the framebuffer, and copies the front buffer to the back buffer (for EPDiy devices). The button that triggered the wake is retrieved via `get_deep_sleep_action()` and replayed.
+  </Step>
+</Steps>
+
+## RTC memory attributes
+
+Three variables in `main.cpp` are kept in RTC memory:
+
+```cpp
+// Not zeroed on wake — retains last value from before sleep
+RTC_NOINIT_ATTR UIState ui_state = SELECTING_EPUB;
+
+// Zeroed on power-on reset only, retained across deep sleep
+RTC_DATA_ATTR EpubListState epub_list_state;
+
+// Zeroed on power-on reset only, retained across deep sleep
+RTC_DATA_ATTR EpubTocState epub_index_state;
+```
+
+`RTC_NOINIT_ATTR` places `ui_state` in the RTC fast memory region that is never initialised by the startup code, so the last-known UI state (e.g. `READING_EPUB`) is available immediately after wake without any filesystem access.
+
+`RTC_DATA_ATTR` places the larger state structs in RTC slow memory (up to 8 KB on most ESP32 variants), which is retained during deep sleep but zeroed on a cold power-on reset.
+
+### EpubListState fields kept in RTC
+
+```cpp
+typedef struct
+{
+  int          previous_rendered_page;
+  int          previous_selected_item;
+  int          selected_item;         // index of the currently open book
+  int          num_epubs;
+  bool         is_loaded;
+  EpubListItem epub_list[MAX_EPUB_LIST_SIZE];  // up to 20 books
+} EpubListState;
+```
+
+Because `is_loaded` is preserved across sleep, the expensive directory scan is skipped on wake and the cached list is used directly.
+
+## Wake source configuration
+
+The correct wake source depends on whether the buttons are active-high or active-low:
+
+| Button logic level | Wake mechanism | ESP-IDF API |
+|---|---|---|
+| Active-low (pulled high, asserts low) | ULP wakeup | `esp_sleep_enable_ulp_wakeup()` |
+| Active-high (pulled low, asserts high) | EXT1 wakeup | `esp_sleep_enable_ext1_wakeup()` |
+
+The level is set at build time via the `BUTTONS_ACTIVE_LEVEL` preprocessor define in `platformio.ini`:
+
+```ini
+; buttons are low when pressed
+-DBUTTONS_ACTIVE_LEVEL=0
+```
+
+## dehydrate() and hydrate() internals
+
+Both methods are implemented on `EpdiyFrameBufferRenderer` and inherited by `EpdiyRenderer` and `M5PaperRenderer`:
+
+```cpp
+// Save framebuffer — compresses with miniz deflate, writes to /fs/front_buffer.z
+virtual bool dehydrate()
+{
+  size_t compressed_size = 0;
+  void *compressed = tdefl_compress_mem_to_heap(
+      m_frame_buffer, EPD_WIDTH * EPD_HEIGHT / 2,
+      &compressed_size, 0);
+  if (compressed)
+  {
+    FILE *fp = fopen("/fs/front_buffer.z", "w");
+    if (fp)
+    {
+      fwrite(compressed, 1, compressed_size, fp);
+      fclose(fp);
+      free(compressed);
+      return true;
+    }
+  }
+  return false;
+}
+
+// Restore framebuffer — reads /fs/front_buffer.z and inflates it
+virtual bool hydrate()
+{
+  FILE *fp = fopen("/fs/front_buffer.z", "r");
+  if (fp)
+  {
+    // read compressed data, then:
+    int result = tinfl_decompress_mem_to_mem(
+        m_frame_buffer, EPD_WIDTH * EPD_HEIGHT / 2,
+        compressed, compressed_size, 0);
+    // ...
+  }
+}
+```
+
+For `EpdiyRenderer`, `hydrate()` additionally copies the restored front buffer into the EPDiy back buffer so the differential update algorithm knows what the display currently shows.
+
+<Warning>
+When using SPIFFS instead of an SD card, `dehydrate()` and `hydrate()` may fail silently. SPIFFS has limited write endurance and its file semantics differ from a conventional filesystem — in practice the display state is often not successfully restored after deep sleep when SPIFFS is in use. If you experience incorrect partial updates after waking, use an SD card.
+</Warning>

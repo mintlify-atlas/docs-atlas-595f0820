@@ -1,0 +1,163 @@
+---
+title: "XHTML parsing and block rendering"
+description: "How XHTML chapter content is walked with TinyXML2, turned into a flat list of text and image blocks, and drawn by the Renderer interface."
+---
+
+Each chapter in an ePub is a self-contained XHTML file stored inside the ZIP archive. Because XHTML is well-formed XML, the same TinyXML2 library used to parse the OPF metadata can traverse chapter content. The `RubbishHtmlParser` walks the XML tree, recognises a small set of structural tags, and assembles a flat list of **blocks** — either runs of styled text or image references — that the page layout engine can measure and arrange.
+
+## Why "rubbish"?
+
+The parser deliberately ignores CSS, complex tables, and most presentation attributes. This keeps the implementation small enough for an embedded device. For the vast majority of prose books downloaded from sources like Project Gutenberg the subset of tags supported is sufficient.
+
+<Note>
+CSS is not parsed. Heading size is inferred purely from the tag name (`<h1>` through `<h6>`), and the only styling applied is bold. There is no font-size scaling between heading levels.
+</Note>
+
+## Supported tags
+
+The tag categories recognised by `RubbishHtmlParser` are defined as static arrays in `RubbishHtmlParser.cpp`:
+
+```cpp
+const char *HEADER_TAGS[] = {"h1", "h2", "h3", "h4", "h5", "h6"};
+const char *BLOCK_TAGS[]  = {"p", "li", "div", "br"};
+const char *BOLD_TAGS[]   = {"b"};
+const char *ITALIC_TAGS[] = {"i"};
+const char *IMAGE_TAGS[]  = {"img"};
+const char *SKIP_TAGS[]   = {"head", "table"};
+```
+
+`head` and `table` subtrees are skipped entirely — returning `false` from `VisitEnter` tells TinyXML2 not to descend into the element.
+
+## The block model
+
+After parsing, the document is represented as a linked list of `Block` objects. There are two concrete types:
+
+<Tabs>
+  <Tab title="TextBlock">
+    A `TextBlock` holds one or more **spans** of text, each with independent bold/italic styling. Spans are split into individual words at parse time. The block has an alignment style (`JUSTIFIED`, `LEFT_ALIGN`, `CENTER_ALIGN`, or `RIGHT_ALIGN`). Header tags produce centre-aligned bold blocks; paragraph and div tags produce justified blocks.
+
+    ```cpp
+    typedef enum { JUSTIFIED = 0, LEFT_ALIGN = 1,
+                   CENTER_ALIGN = 2, RIGHT_ALIGN = 3 } BLOCK_STYLE;
+
+    typedef enum { BOLD_SPAN = 1, ITALIC_SPAN = 2 } SPAN_STYLE;
+    ```
+
+    Words, their pixel widths (populated during layout), their computed x positions, and their per-word style flags are all stored in parallel vectors inside `TextBlock`.
+  </Tab>
+  <Tab title="ImageBlock">
+    An `ImageBlock` stores the `src` attribute value (resolved against the chapter base path). During layout, `epub->get_item_contents()` loads the image bytes and `renderer->get_image_size()` decodes just enough of the header to obtain width and height. The image is scaled to fit the page if it would overflow.
+
+    ```cpp
+    void ImageBlock::layout(Renderer *renderer, Epub *epub, int max_width)
+    {
+      uint8_t *image_data = epub->get_item_contents(m_src, &image_data_size);
+      renderer->get_image_size(m_src, image_data, image_data_size, &width, &height);
+      if (width > renderer->get_page_width() || height > renderer->get_page_height())
+      {
+        float scale = std::min(
+            float(max_width != -1 ? max_width : renderer->get_page_width()) / float(width),
+            float(renderer->get_page_height()) / float(height));
+        width *= scale;
+        height *= scale;
+      }
+      x_pos = (renderer->get_page_width() - width) / 2;  // horizontally centered
+      free(image_data);
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Parsing walk
+
+`RubbishHtmlParser` extends `tinyxml2::XMLVisitor`. The three callbacks map XML events to block operations:
+
+| Callback | Action |
+|---|---|
+| `VisitEnter` | On a block tag: finish the current `TextBlock` and start a new one. On `<b>`/`<i>`: set the `is_bold`/`is_italic` flag. On `<img>`: insert an `ImageBlock` and resume a new `TextBlock`. On a skip tag: return `false` to prune the subtree. |
+| `Visit` (text node) | Append the text to the current `TextBlock` via `addText()`, which resolves HTML entities before calling `add_span()`. |
+| `VisitExit` | Clear `is_bold`/`is_italic` when exiting a `<b>`, `<i>`, or heading tag. |
+
+A `<br>` tag is treated as a block tag that carries the same `BLOCK_STYLE` as its parent, effectively inserting a blank line.
+
+## The Renderer interface
+
+The `Renderer` abstract class defines everything the layout and rendering stages need from the display hardware:
+
+```cpp
+class Renderer
+{
+public:
+  // Text
+  virtual int  get_text_width(const char *text,
+                              bool bold = false, bool italic = false) = 0;
+  virtual void draw_text(int x, int y, const char *text,
+                         bool bold = false, bool italic = false) = 0;
+  virtual void draw_text_box(const std::string &text,
+                             int x, int y, int width, int height,
+                             bool bold = false, bool italic = false);
+
+  // Images
+  virtual void draw_image(const std::string &filename,
+                          const uint8_t *data, size_t data_size,
+                          int x, int y, int width, int height);
+  virtual bool get_image_size(const std::string &filename,
+                              const uint8_t *data, size_t data_size,
+                              int *width, int *height);
+
+  // Geometry and primitives
+  virtual void draw_rect(int x, int y, int width, int height,
+                         uint8_t color = 0) = 0;
+  virtual void fill_rect(int x, int y, int width, int height,
+                         uint8_t color = 0) = 0;
+  virtual void draw_pixel(int x, int y, uint8_t color) = 0;
+
+  // Display control
+  virtual void clear_screen() = 0;
+  virtual void flush_display() {};
+  virtual void flush_area(int x, int y, int width, int height) {};
+
+  // Metrics
+  virtual int get_page_width()  = 0;
+  virtual int get_page_height() = 0;
+  virtual int get_space_width() = 0;
+  virtual int get_line_height() = 0;
+
+  // Margin management
+  void set_margin_top(int margin_top);
+  void set_margin_left(int margin_left);
+  void set_margin_right(int margin_right);
+
+  // Deep sleep helpers
+  virtual bool dehydrate() { return false; }
+  virtual bool hydrate()   { return false; }
+};
+```
+
+All coordinates passed to drawing methods are **content-area relative** — the renderer implementations add `margin_left` and `margin_top` internally before writing to the framebuffer.
+
+## Font styles
+
+Four pre-generated bitmap fonts cover the full styled-text matrix. Each is a C header file compiled into the firmware:
+
+| File | Style |
+|---|---|
+| `lib/Fonts/regular_font.h` | Regular |
+| `lib/Fonts/bold_font.h` | Bold |
+| `lib/Fonts/italic_font.h` | Italic |
+| `lib/Fonts/bold_italic_font.h` | Bold-italic |
+
+`get_font(bool is_bold, bool is_italic)` inside `EpdiyFrameBufferRenderer` selects the correct font pointer for each draw call.
+
+<Tip>
+The fonts are generated from Source Sans Pro using a modified version of the epdiy font conversion script in `scripts/generate_fonts.sh`. Only glyphs for Latin characters and common punctuation are included, which significantly reduces binary size. Characters outside this range fall back to a `?` glyph.
+</Tip>
+
+## Image format support
+
+The base `Renderer` class delegates image decoding to `ImageHelper` subclasses:
+
+- **JPEG** — decoded with TJpgDec (a tiny JPEG decoder in `lib/tjpgd3`)
+- **PNG** — decoded with a small PNG library in `lib/png`
+
+The correct helper is selected automatically based on the file extension in `get_image_helper()`.

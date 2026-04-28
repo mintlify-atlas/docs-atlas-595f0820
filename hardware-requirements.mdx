@@ -1,0 +1,181 @@
+---
+title: "Hardware requirements and supported boards"
+description: "Supported ESP32 e-paper boards, required PSRAM, SD card SPI pin assignments, button wiring, and optional battery and touch components for each environment."
+---
+
+The firmware targets three ESP32-based e-paper boards. Each board requires PSRAM for ePub parsing and page layout, a way to store ePub files (SD card or SPIFFS), and three navigation buttons. SD card wiring is done over SPI using GPIO pins defined per environment in `platformio.ini`. An optional battery and, on the LilyGo T5-47, an optional touch panel are also supported.
+
+<Warning>
+PSRAM is required. The ePub parser and page layout engine allocate significant memory. All three supported boards include PSRAM; the firmware will not function correctly on an ESP32 without it.
+</Warning>
+
+## Supported boards
+
+<Tabs>
+
+<Tab title="LilyGo T5-47">
+
+The LilyGo T5 4.7" uses an ED047TC2 e-paper display driven by the [EPDiy](https://github.com/vroland/epdiy) library. It includes built-in PSRAM and an SD card slot, and supports an optional L58 touch panel.
+
+**Display**
+
+| Property | Value |
+|---|---|
+| Panel model | ED047TC2 |
+| Size | 4.7" |
+| Driver library | EPDiy |
+| PlatformIO environment | `lilygo_t5_47` |
+
+**SD card SPI pins**
+
+| Signal | GPIO |
+|---|---|
+| MISO | GPIO 14 |
+| MOSI | GPIO 13 |
+| CLK | GPIO 15 |
+| CS | GPIO 12 |
+
+**Battery ADC**
+
+| Property | Value |
+|---|---|
+| ADC channel | `ADC1_CHANNEL_0` |
+| Physical pin | GPIO 36 |
+
+**Touch panel (optional)**
+
+The L58 touch interface is enabled by default in this environment (`-D USE_L58_TOUCH`).
+
+| Signal | GPIO |
+|---|---|
+| SDA | GPIO 15 |
+| SCL | GPIO 14 |
+| INT | GPIO 13 |
+| I2C frequency | 50000 Hz |
+
+**Navigation buttons**
+
+Buttons are active low on this board (`-DBUTONS_ACTIVE_LEVEL=0`). Deep sleep wake-up uses the ULP co-processor for active-low buttons.
+
+| Button | Function in book list | Function while reading |
+|---|---|---|
+| UP | Move selection up | Previous page |
+| DOWN | Move selection down | Next page |
+| SELECT | Open selected book | Return to book list |
+
+</Tab>
+
+<Tab title="EPDiy V6">
+
+The EPDiy V6 is a general-purpose ESP32 e-paper driver board that supports a range of parallel e-paper panels. This configuration targets the ED060XC3 panel.
+
+**Display**
+
+| Property | Value |
+|---|---|
+| Panel model | ED060XC3 |
+| Size | 6.0" |
+| Driver library | EPDiy |
+| PlatformIO environment | `epdiy` |
+| VCOM setting | 1580 mV |
+
+**SD card SPI pins**
+
+| Signal | GPIO |
+|---|---|
+| MISO | GPIO 36 |
+| MOSI | GPIO 0 |
+| CLK | GPIO 13 |
+| CS | GPIO 14 |
+
+**Battery ADC**
+
+| Property | Value |
+|---|---|
+| ADC channel | `ADC1_CHANNEL_6` |
+| Physical pin | GPIO 34 |
+
+<Note>
+Commenting out the `BATTERY_ADC_CHANNEL` build flag disables the battery level indicator without affecting any other functionality.
+</Note>
+
+**Touch panel**
+
+Touch is disabled in the `epdiy` environment. The `touch` and `FT6X36` libraries are excluded from the build via `lib_ignore`.
+
+**Navigation buttons**
+
+| Button | Function in book list | Function while reading |
+|---|---|---|
+| UP | Move selection up | Previous page |
+| DOWN | Move selection down | Next page |
+| SELECT | Open selected book | Return to book list |
+
+</Tab>
+
+<Tab title="M5Paper">
+
+The M5Paper is an all-in-one ESP32 device with a built-in 4.7" e-paper display, PSRAM, SD card slot, and integrated battery management. It uses the same ED047TC2 panel as the LilyGo T5-47 but with different GPIO assignments.
+
+**Display**
+
+| Property | Value |
+|---|---|
+| Panel model | ED047TC2 |
+| Size | 4.7" |
+| Driver library | EPDiy (drawing code) |
+| PlatformIO environment | `m5_paper` |
+
+**SD card SPI pins**
+
+| Signal | GPIO |
+|---|---|
+| MISO | GPIO 13 |
+| MOSI | GPIO 12 |
+| CLK | GPIO 14 |
+| CS | GPIO 4 |
+
+**Battery ADC**
+
+| Property | Value |
+|---|---|
+| ADC channel | `ADC1_CHANNEL_7` |
+| Physical pin | GPIO 35 |
+
+**Touch panel**
+
+Touch is disabled in the `m5_paper` environment. The `touch` and `FT6X36` libraries are excluded from the build via `lib_ignore`.
+
+**Navigation buttons**
+
+The M5Paper has three physical buttons on the side of the device.
+
+| Button | Function in book list | Function while reading |
+|---|---|---|
+| UP | Move selection up | Previous page |
+| DOWN | Move selection down | Next page |
+| SELECT | Open selected book | Return to book list |
+
+</Tab>
+
+</Tabs>
+
+## Optional components
+
+**Battery**
+
+All three boards support a LiPo battery for portable operation. Battery voltage is read via an ADC channel connected to a voltage divider. The ADC channel is configured per environment using the `BATTERY_ADC_CHANNEL` build flag. Remove or comment out this flag to disable the battery level indicator.
+
+**SD card (when using SPIFFS instead)**
+
+If you do not have an SD card, you can use SPIFFS storage instead by ensuring `-D USE_SPIFFS` is present in your environment's `build_flags`. The SPIFFS partition is approximately 2.8 MB. Copy ePub files to the `data/` directory and run:
+
+```bash
+pio run -t uploadfs
+```
+
+See the [quickstart](/quickstart) for full details on SPIFFS limitations with deep sleep.
+
+**Touch panel (LilyGo T5-47 only)**
+
+The L58 touch interface uses an FT6X36 controller connected over I2C. It is enabled by default in the `lilygo_t5_47` environment. To disable it, remove the `-D USE_L58_TOUCH` build flag from `platformio.ini`.

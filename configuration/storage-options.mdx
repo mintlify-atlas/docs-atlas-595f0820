@@ -1,0 +1,169 @@
+---
+title: "Storage options: SD card vs SPIFFS"
+description: "Choose between an SPI SD card and the internal SPIFFS flash partition for storing ePub files, with trade-offs for deep sleep display state reliability."
+---
+
+The reader needs somewhere to store ePub files, cover images, and the display state that must be persisted across deep sleep cycles. Two storage backends are supported: an SPI-connected SD card and the ESP32's built-in SPIFFS (SPI Flash File System). Each has different wiring requirements, storage capacity, and trade-offs around deep sleep behaviour. The active backend is selected entirely through a single build flag in `platformio.ini`.
+
+<Tabs>
+  <Tab title="SD card">
+    ## SD card storage
+
+    An SD card is the recommended storage option. It provides far more space than the internal flash and avoids known issues with persisting the e-paper display state across deep sleep wakeups.
+
+    The project uses a standard SPI interface to communicate with the card. If your board does not have a built-in SD slot you can wire a bare SD card or a breakout board using four GPIO pins.
+
+    ### Enabling SD card mode
+
+    SD card mode is the default when `USE_SPIFFS` is **not** defined. To switch back from SPIFFS to SD card, comment out (or remove) the `-D USE_SPIFFS` line in your environment's `build_flags`:
+
+    ```ini platformio.ini
+    ; Comment out USE_SPIFFS to use the SD card
+    ; -D USE_SPIFFS
+    ```
+
+    ### SPI pin assignments
+
+    The four SPI lines must be declared as build flags so that `SDCard.cpp` can pass them to the ESP-IDF SPI bus driver at runtime. Each board uses different GPIO numbers:
+
+    | Board | MISO | MOSI | CLK | CS |
+    |---|---|---|---|---|
+    | `lilygo_t5_47` | GPIO_NUM_14 | GPIO_NUM_13 | GPIO_NUM_15 | GPIO_NUM_12 |
+    | `epdiy` | GPIO_NUM_36 | GPIO_NUM_0 | GPIO_NUM_13 | GPIO_NUM_14 |
+    | `m5_paper` | GPIO_NUM_13 | GPIO_NUM_12 | GPIO_NUM_14 | GPIO_NUM_4 |
+
+    To set these for a custom board, add the following flags to your environment's `build_flags`:
+
+    ```ini platformio.ini
+    -DSD_CARD_PIN_NUM_MISO=GPIO_NUM_14
+    -DSD_CARD_PIN_NUM_MOSI=GPIO_NUM_13
+    -DSD_CARD_PIN_NUM_CLK=GPIO_NUM_15
+    -DSD_CARD_PIN_NUM_CS=GPIO_NUM_12
+    ```
+
+    ### Partition layout
+
+    All ESP32 environments use a custom partition table (`partitions.csv`) set via `board_build.partitions = partitions.csv` in `[esp32_common]`. This table reserves a 2.8 MB SPIFFS partition in flash even when you are using the SD card, which is where the SPIFFS backend stores data if `USE_SPIFFS` is enabled later:
+
+    ```text partitions.csv
+    # Name,   Type, SubType, Offset,  Size, Flags
+    nvs,      data, nvs,     0x9000,  0x5000,
+    otadata,  data, ota,     0xe000,  0x2000,
+    app0,     app,  ota_0,   0x10000, 0x120000,
+    spiffs,   data, spiffs,  0x130000,0x2D0000,
+    ```
+
+    ### Uploading ePub files
+
+    Copy your `.epub` files to the root of a FAT-formatted SD card. The reader scans for files when it starts up. Card detect (CD) and write-protect (WP) signals are not used — only MISO, MOSI, CLK, and CS are required.
+
+    ### Advantages of SD card
+
+    <CardGroup cols={2}>
+      <Card title="More storage" icon="hard-drive">
+        Capacity is limited only by the SD card you use — gigabytes versus the ~2.8 MB available in flash.
+      </Card>
+      <Card title="Deep sleep reliability" icon="moon">
+        The e-paper display state is saved to the SD card before sleep and restored on wakeup, avoiding known SPIFFS display-state issues.
+      </Card>
+      <Card title="Easy file management" icon="folder-open">
+        Remove the card, copy files from any computer, and reinsert — no firmware tools needed.
+      </Card>
+      <Card title="Stable across boards" icon="check">
+        All three supported board environments have SD card pin assignments already configured and tested.
+      </Card>
+    </CardGroup>
+  </Tab>
+  <Tab title="SPIFFS">
+    ## SPIFFS storage
+
+    SPIFFS (SPI Flash File System) stores ePub files directly in a partition of the ESP32's own flash memory. No additional hardware is required, making it useful for prototyping or when a spare SD card is not available.
+
+    <Warning>
+      SPIFFS has a known issue with persisting the e-paper display state when entering deep sleep. On wakeup the display may not refresh correctly. If you experience this problem, switch to the SD card backend. The README notes: *"There are some issues with SPIFFS which cause some problems — particularly with persisting the state of the display when going into deep sleep — if you can get an SD Card attached these problems don't exist."*
+    </Warning>
+
+    ### Enabling SPIFFS
+
+    Add `-D USE_SPIFFS` to your environment's `build_flags`:
+
+    ```ini platformio.ini
+    build_flags =
+      ${common.build_flags}
+      ; ... other board flags ...
+      -D USE_SPIFFS
+    ```
+
+    The `USE_SPIFFS` define causes `Board::start_filesystem()` to instantiate the `SPIFFS` class instead of `SDCard`. The SPIFFS partition is automatically formatted on first mount if it is empty.
+
+    ### Uploading files to SPIFFS
+
+    Use PlatformIO's built-in filesystem upload target. Place your `.epub` files in the `data/` directory at the project root, then run:
+
+    ```bash
+    pio run -t uploadfs
+    ```
+
+    PlatformIO packages the contents of `data/` into a SPIFFS image and flashes it to the `spiffs` partition defined in `partitions.csv`.
+
+    <Steps>
+      <Step title="Create the data directory">
+        Create a `data/` folder in the project root if it does not already exist.
+      </Step>
+      <Step title="Add your ePub files">
+        Copy `.epub` files into `data/`. Keep the total size under approximately 2.8 MB to fit within the partition.
+      </Step>
+      <Step title="Select your environment">
+        Make sure the correct environment is active in `platformio.ini` (or pass `-e lilygo_t5_47` on the command line).
+      </Step>
+      <Step title="Upload the filesystem">
+        Run the upload command from the project root:
+
+        ```bash
+        pio run -t uploadfs
+        ```
+      </Step>
+    </Steps>
+
+    ### SPIFFS partition size
+
+    The `spiffs` partition is 0x2D0000 bytes (2,949,120 bytes, ~2.8 MB):
+
+    ```text partitions.csv
+    spiffs, data, spiffs, 0x130000, 0x2D0000,
+    ```
+
+    SPIFFS has metadata and wear-levelling overhead, so the usable space for files is slightly less than the raw partition size. A typical Project Gutenberg ePub is 200–500 KB, meaning you can store around 5–10 books.
+
+    ### Limitations of SPIFFS
+
+    <CardGroup cols={2}>
+      <Card title="Limited space" icon="database">
+        ~2.8 MB partition versus gigabytes on an SD card. Only a handful of books fit.
+      </Card>
+      <Card title="Deep sleep display issue" icon="triangle-exclamation">
+        Persisting the e-paper display state to SPIFFS before deep sleep is unreliable on the currently supported boards.
+      </Card>
+      <Card title="Requires reflash to update" icon="upload">
+        Adding or removing books requires running `pio run -t uploadfs` and reconnecting the device via USB.
+      </Card>
+      <Card title="No subdirectory support" icon="folder">
+        SPIFFS does not support real directories. All files must live in a flat namespace.
+      </Card>
+    </CardGroup>
+  </Tab>
+</Tabs>
+
+## Choosing between SD card and SPIFFS
+
+| | SD card | SPIFFS |
+|---|---|---|
+| Extra hardware required | Yes — SD card + 4 wires | No |
+| Storage capacity | Up to 32 GB (FAT32) | ~2.8 MB |
+| File management | Copy files from any PC | `pio run -t uploadfs` |
+| Deep sleep display state | Reliable | Known issues |
+| Recommended for production | Yes | Prototyping only |
+
+<Tip>
+Start with SPIFFS during initial development to avoid needing extra hardware. Once you are ready to test with real books or need reliable deep sleep behaviour, switch to the SD card by commenting out `-D USE_SPIFFS` and wiring up the four SPI lines.
+</Tip>
